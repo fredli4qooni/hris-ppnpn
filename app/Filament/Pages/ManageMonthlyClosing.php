@@ -2,15 +2,18 @@
 
 namespace App\Filament\Pages;
 
+use App\Models\Employee;
 use App\Models\MonthlyPeriodClosing;
 use App\Models\User;
 use App\Services\MonthlyClosingService;
 use BackedEnum;
+use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Auth;
 
 class ManageMonthlyClosing extends Page
@@ -63,6 +66,130 @@ class ManageMonthlyClosing extends Page
         return $user->hasRole('admin') || $user->hasRole('atasan');
     }
 
+    public function canEditSalary(): bool
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+
+        return (bool) $user?->hasRole('admin');
+    }
+
+    /**
+     * Livewire action for Admin to update an employee's base salary for the selected open period.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    public function updateMonthlySalary(
+        int $employeeId,
+        float|int|string $baseSalary,
+        bool $applyAsDefault = false,
+        ?string $notes = null
+    ): array {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user || ! $this->canEditSalary()) {
+            return [
+                'ok' => false,
+                'message' => 'Hanya Admin yang berwenang mengubah gaji pokok.',
+            ];
+        }
+
+        $employee = Employee::find($employeeId);
+        if (! $employee) {
+            return [
+                'ok' => false,
+                'message' => 'Data pegawai tidak ditemukan.',
+            ];
+        }
+
+        $numericSalary = is_string($baseSalary)
+            ? (float) preg_replace('/[^0-9.]/', '', str_replace(',', '.', $baseSalary))
+            : (float) $baseSalary;
+
+        try {
+            $this->closingService()->updateEmployeeMonthlySalary(
+                $employee,
+                $this->selectedYear,
+                $this->selectedMonth,
+                $numericSalary,
+                $applyAsDefault,
+                $notes,
+                $user
+            );
+        } catch (AuthorizationException|DomainException $e) {
+            return [
+                'ok' => false,
+                'message' => $e->getMessage(),
+            ];
+        }
+
+        $formatted = 'Rp '.number_format($numericSalary, 0, ',', '.');
+        $scopeLabel = $applyAsDefault
+            ? 'berlaku mulai periode ini & gaji pokok default diperbarui (bulan sebelumnya otomatis di-snapshot)'
+            : 'khusus periode ini saja';
+
+        Notification::make()
+            ->title('Gaji Pokok Berhasil Diperbarui')
+            ->body("{$employee->full_name}: {$formatted} ({$scopeLabel}).")
+            ->success()
+            ->send();
+
+        return [
+            'ok' => true,
+            'message' => "Gaji pokok {$employee->full_name} berhasil diperbarui menjadi {$formatted}.",
+        ];
+    }
+
+    /**
+     * Livewire action for Admin to reset a period-specific salary override back to master base_salary.
+     *
+     * @return array{ok: bool, message: string}
+     */
+    public function resetMonthlySalary(int $employeeId): array
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user || ! $this->canEditSalary()) {
+            return [
+                'ok' => false,
+                'message' => 'Hanya Admin yang berwenang mengatur ulang gaji periode.',
+            ];
+        }
+
+        $employee = Employee::find($employeeId);
+        if (! $employee) {
+            return [
+                'ok' => false,
+                'message' => 'Data pegawai tidak ditemukan.',
+            ];
+        }
+
+        try {
+            $this->closingService()->resetEmployeeMonthlySalary(
+                $employee,
+                $this->selectedYear,
+                $this->selectedMonth,
+                $user
+            );
+        } catch (AuthorizationException|DomainException $e) {
+            return [
+                'ok' => false,
+                'message' => $e->getMessage(),
+            ];
+        }
+
+        Notification::make()
+            ->title('Gaji Periode Dikembalikan ke Default')
+            ->body("{$employee->full_name} kembali menggunakan gaji pokok master Rp ".number_format((float) $employee->base_salary, 0, ',', '.').'.')
+            ->success()
+            ->send();
+
+        return [
+            'ok' => true,
+            'message' => 'Gaji periode dikembalikan ke nominal default pegawai.',
+        ];
+    }
+
     /**
      * Get computed payroll data for the currently selected year, month, and optional employee filter.
      *
@@ -70,7 +197,15 @@ class ManageMonthlyClosing extends Page
      */
     public function getPayrollData(): array
     {
-        return app(MonthlyClosingService::class)->getPayrollData($this->selectedYear, $this->selectedMonth, $this->selectedEmployeeId);
+        return $this->closingService()->getPayrollData($this->selectedYear, $this->selectedMonth, $this->selectedEmployeeId);
+    }
+
+    private function closingService(): MonthlyClosingService
+    {
+        /** @var MonthlyClosingService $service */
+        $service = app(MonthlyClosingService::class);
+
+        return $service;
     }
 
     protected function getHeaderActions(): array
@@ -102,7 +237,7 @@ class ManageMonthlyClosing extends Page
                 ->color('danger')
                 ->requiresConfirmation()
                 ->modalHeading('Kunci & Tutup Periode Penggajian')
-                ->modalDescription('Apakah Anda yakin ingin mengunci periode ini? Seluruh absensi, perizinan, dan pemotongan pada bulan ini akan berstatus READ ONLY permanen.')
+                ->modalDescription('Apakah Anda yakin ingin mengunci periode ini? Seluruh absensi, perizinan, gaji pokok bulan ini, dan pemotongan pada bulan ini akan berstatus READ ONLY permanen.')
                 ->schema([
                     Textarea::make('notes')
                         ->label('Catatan Penutupan (Opsional)')
@@ -133,7 +268,7 @@ class ManageMonthlyClosing extends Page
                 ->color('warning')
                 ->requiresConfirmation()
                 ->modalHeading('Otorisasi Pembukaan Kunci Periode (Super Admin)')
-                ->modalDescription('Membuka kunci periode akan memungkinkan perubahan absensi kembali. Tindakan ini wajib memiliki alasan kedinasan yang jelas dan akan dicatat pada audit log.')
+                ->modalDescription('Membuka kunci periode akan memungkinkan perubahan absensi dan gaji periode kembali. Tindakan ini wajib memiliki alasan kedinasan yang jelas dan akan dicatat pada audit log.')
                 ->schema([
                     Textarea::make('reopen_reason')
                         ->label('Alasan Resmi Pembukaan Kunci')

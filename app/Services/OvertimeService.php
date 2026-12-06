@@ -15,15 +15,18 @@ use App\Models\User;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class OvertimeService
 {
     public function __construct(
         protected AttendanceCalculationService $attendanceCalculationService,
-        protected InAppNotificationService $notificationService
+        protected InAppNotificationService $notificationService,
+        protected IndonesianHolidayCalendarService $calendarService
     ) {}
 
     /**
@@ -164,6 +167,108 @@ class OvertimeService
     }
 
     /**
+     * Create an official SPTPL (WITH_LETTER) directly from a verified employee Attendance record
+     * (e.g., when an employee worked initiative overtime without a prior schedule/letter).
+     *
+     * @return array{request: OvertimeRequest, spkl_warning: ?string}
+     *
+     * @throws AuthorizationException|ValidationException
+     */
+    public function createSptplFromAttendance(
+        User $proposer,
+        Attendance $attendance,
+        string $startTime,
+        string $endTime,
+        string $description,
+        bool $submitImmediately = true
+    ): array {
+        if (! $proposer->hasRole('admin') && ! $proposer->hasRole('supervisor') && ! $proposer->hasRole('atasan')) {
+            throw new AuthorizationException('Hanya Supervisor, Admin, atau Atasan yang berwenang menerbitkan SPTPL dari bukti presensi.');
+        }
+
+        if (! $attendance->date || ! $attendance->check_in_at) {
+            throw ValidationException::withMessages([
+                'attendance_id' => 'Data presensi masuk pegawai pada tanggal tersebut tidak valid.',
+            ]);
+        }
+
+        $settings = OvertimeSetting::current();
+        $attDate = Carbon::parse($attendance->date, 'Asia/Jakarta')->startOfDay();
+        $letterDate = Carbon::now('Asia/Jakarta')->startOfDay();
+
+        $normalizedItems = $this->validateDatesAndItems(
+            OvertimeRequest::TYPE_WITH_LETTER,
+            $attDate,
+            $attDate,
+            [
+                [
+                    'employee_id' => $attendance->employee_id,
+                    'start_time' => trim($startTime),
+                    'end_time' => trim($endTime),
+                    'description' => trim($description),
+                ],
+            ],
+            null,
+            true
+        );
+
+        $masterOrder = OvertimeMasterOrder::query()
+            ->where('period_year', $attDate->year)
+            ->where('period_month', $attDate->month)
+            ->first();
+
+        $request = DB::transaction(function () use ($proposer, $settings, $attendance, $attDate, $letterDate, $normalizedItems, $masterOrder): OvertimeRequest {
+            $draftCode = sprintf('DRF-SPTPL-%s-%s', now('Asia/Jakarta')->format('YmdHis'), strtoupper(substr(bin2hex(random_bytes(3)), 0, 5)));
+
+            $created = OvertimeRequest::create([
+                'request_type' => OvertimeRequest::TYPE_WITH_LETTER,
+                'overtime_master_order_id' => $masterOrder?->id,
+                'letter_year' => $attDate->year,
+                'draft_code' => $draftCode,
+                'start_date' => $attDate->toDateString(),
+                'end_date' => $attDate->toDateString(),
+                'letter_date' => $letterDate->toDateString(),
+                'day_type' => $this->resolveDayType($attDate, $attDate),
+                'signer_name' => $settings->signer_name,
+                'signer_title' => $settings->signer_title,
+                'signer_nip' => $settings->signer_nip,
+                'imported_pdf_summary' => [
+                    'source' => 'attendance_conversion',
+                    'attendance_id' => $attendance->id,
+                    'attendance_date' => $attDate->toDateString(),
+                    'check_in' => $attendance->check_in_at?->timezone('Asia/Jakarta')->format('H:i'),
+                    'check_out' => $attendance->check_out_at?->timezone('Asia/Jakarta')->format('H:i'),
+                ],
+                'status' => OvertimeRequest::STATUS_DRAFT,
+                'proposer_id' => $proposer->id,
+            ]);
+
+            foreach ($normalizedItems as $item) {
+                $created->items()->create($item);
+            }
+
+            $this->logAudit($proposer, 'OVERTIME_SPTPL_CREATED_FROM_ATTENDANCE', $created, null, [
+                'attendance_id' => $attendance->id,
+                'employee_id' => $attendance->employee_id,
+                'date' => $attDate->toDateString(),
+                'start_time' => $normalizedItems[0]['start_time'],
+                'end_time' => $normalizedItems[0]['end_time'],
+            ]);
+
+            return $created->load('items.employee');
+        });
+
+        if ($submitImmediately) {
+            return $this->submit($request, $proposer);
+        }
+
+        return [
+            'request' => $request,
+            'spkl_warning' => $this->checkSpklReminder($request),
+        ];
+    }
+
+    /**
      * Update an editable overtime request (DRAFT or RETURNED).
      *
      * @param  array{
@@ -197,7 +302,8 @@ class OvertimeService
             $startDate,
             $endDate,
             $data['items'] ?? [],
-            $request->id
+            $request->id,
+            $this->isVerifiedAttendanceConversion($request, $actor)
         );
 
         $masterOrder = OvertimeMasterOrder::query()
@@ -269,7 +375,8 @@ class OvertimeService
             Carbon::parse($request->start_date, 'Asia/Jakarta'),
             Carbon::parse($request->end_date, 'Asia/Jakarta'),
             $itemsPayload,
-            $request->id
+            $request->id,
+            $this->isVerifiedAttendanceConversion($request, $actor)
         );
 
         $oldStatus = $request->status;
@@ -660,23 +767,24 @@ class OvertimeService
         $daysInMonth = $startOfMonth->daysInMonth;
         $monthName = MonthlyPeriodClosing::MONTH_NAMES[$month] ?? (string) $month;
 
-        $holidaysMap = [];
-        if ($includeMasterAndHolidays) {
-            $holidayRecords = Holiday::query()
-                ->whereBetween('date', [$startOfMonth->toDateString(), $endOfMonth->toDateString()])
-                ->get();
+        $holidayEntries = $includeMasterAndHolidays
+            ? $this->calendarService->getMonthHolidayEntries($year, $month)
+            : [];
+        $calendar = $this->calendarService->buildMonthCalendar($year, $month, $holidayEntries);
+        $calendarDays = $calendar['days'];
 
-            foreach ($holidayRecords as $hol) {
-                if ($hol->date) {
-                    $holidaysMap[(int) $hol->date->day] = $hol->name;
-                }
+        $holidaysMap = [];
+        foreach ($calendarDays as $d => $meta) {
+            if ($meta['is_holiday']) {
+                $holidaysMap[$d] = $meta['day_label'];
             }
-        }
-        for ($d = 1; $d <= $daysInMonth; $d++) {
-            $cursor = $startOfMonth->copy()->day($d);
-            if ($cursor->isWeekend() && ! isset($holidaysMap[$d])) {
-                $holidaysMap[$d] = 'Akhir Pekan';
-            }
+            $calendarDays[$d]['overtime_entries'] = [];
+            $calendarDays[$d]['overtime_employee_count'] = 0;
+            $calendarDays[$d]['attendance_entries'] = [];
+            $calendarDays[$d]['attendance_employee_count'] = 0;
+            $calendarDays[$d]['hours_with_letter'] = 0.0;
+            $calendarDays[$d]['hours_without_letter'] = 0.0;
+            $calendarDays[$d]['total_hours'] = 0.0;
         }
 
         if ($preloadedEmployees !== null) {
@@ -693,11 +801,22 @@ class OvertimeService
             $employees = $employeesQuery->get();
         }
 
-        $approvedRequests = OvertimeRequest::with('items')
-            ->where('status', OvertimeRequest::STATUS_APPROVED)
+        $requestsQuery = OvertimeRequest::with('items')
             ->whereDate('start_date', '<=', $endOfMonth->toDateString())
-            ->whereDate('end_date', '>=', $startOfMonth->toDateString())
-            ->get();
+            ->whereDate('end_date', '>=', $startOfMonth->toDateString());
+
+        if ($includeMasterAndHolidays) {
+            $requestsQuery->whereIn('status', [
+                OvertimeRequest::STATUS_DRAFT,
+                OvertimeRequest::STATUS_SUBMITTED,
+                OvertimeRequest::STATUS_RETURNED,
+                OvertimeRequest::STATUS_APPROVED,
+            ]);
+        } else {
+            $requestsQuery->where('status', OvertimeRequest::STATUS_APPROVED);
+        }
+
+        $activeRequests = $requestsQuery->get();
 
         if ($preloadedAttendances !== null) {
             $attendancesByEmployee = $preloadedAttendances;
@@ -705,11 +824,23 @@ class OvertimeService
             $attendancesByEmployee = Attendance::with('position')
                 ->whereIn('employee_id', $employees->pluck('id')->all())
                 ->whereBetween('date', [$startOfMonth->toDateString(), $endOfMonth->toDateString()])
-                ->whereNotNull('check_in_at')
-                ->whereNotNull('check_out_at')
                 ->get()
                 ->groupBy('employee_id');
         }
+
+        /** @var FilesystemAdapter $publicDisk */
+        $publicDisk = Storage::disk('public');
+        $resolvePhotoUrl = static function (?string $path) use ($publicDisk): ?string {
+            if (! $path) {
+                return null;
+            }
+
+            if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://')) {
+                return $path;
+            }
+
+            return $publicDisk->url($path);
+        };
 
         $items = [];
         $totalEmployeesWithOvertime = 0;
@@ -718,6 +849,7 @@ class OvertimeService
         $grandHoursWithoutLetter = 0.0;
 
         foreach ($employees as $emp) {
+            $empPhotoUrl = $resolvePhotoUrl($emp->photo_path);
             $days = [];
             for ($d = 1; $d <= $daysInMonth; $d++) {
                 $days[$d] = [
@@ -727,13 +859,27 @@ class OvertimeService
                     'status' => 'NONE',
                     'letters' => [],
                     'descriptions' => [],
+                    'approved_sptpl_id' => null,
+                    'pending_request' => null,
+                    'has_attendance' => false,
+                    'attendance_id' => null,
+                    'attendance_status' => null,
+                    'attendance_late_minutes' => 0,
+                    'attendance_is_fallback' => false,
                     'attendance_check_in' => null,
                     'attendance_check_out' => null,
+                    'attendance_check_in_photo' => null,
+                    'attendance_check_out_photo' => null,
+                    'attendance_check_in_distance' => null,
+                    'attendance_check_out_distance' => null,
+                    'attendance_notes' => null,
+                    'suggested_overtime_start' => null,
+                    'suggested_overtime_end' => null,
                 ];
             }
 
-            // 1. Expand approved overtime requests (WITH_LETTER and approved WITHOUT_LETTER)
-            foreach ($approvedRequests as $req) {
+            // 1. Expand approved & pending overtime requests
+            foreach ($activeRequests as $req) {
                 /** @var OvertimeRequestItem|null $empItem */
                 $empItem = $req->items->firstWhere('employee_id', $emp->id);
                 if (! $empItem) {
@@ -753,20 +899,31 @@ class OvertimeService
 
                 while ($cursor->lte($reqEnd)) {
                     $dayNum = (int) $cursor->day;
-                    if ($req->request_type === OvertimeRequest::TYPE_WITH_LETTER) {
-                        $days[$dayNum]['hours_with_letter'] = round($days[$dayNum]['hours_with_letter'] + $hours, 2);
-                        if ($req->letter_number) {
-                            $days[$dayNum]['letters'][] = $req->letter_number;
+                    if ($req->status === OvertimeRequest::STATUS_APPROVED) {
+                        if ($req->request_type === OvertimeRequest::TYPE_WITH_LETTER) {
+                            $days[$dayNum]['hours_with_letter'] = round($days[$dayNum]['hours_with_letter'] + $hours, 2);
+                            $days[$dayNum]['approved_sptpl_id'] = $req->id;
+                            if ($req->letter_number) {
+                                $days[$dayNum]['letters'][] = $req->letter_number;
+                            }
+                        } else {
+                            $days[$dayNum]['hours_without_letter'] = round($days[$dayNum]['hours_without_letter'] + $hours, 2);
                         }
-                    } else {
-                        $days[$dayNum]['hours_without_letter'] = round($days[$dayNum]['hours_without_letter'] + $hours, 2);
+                        $days[$dayNum]['descriptions'][] = "{$empItem->start_time}-{$empItem->end_time}: {$empItem->description}";
+                    } elseif ($days[$dayNum]['pending_request'] === null) {
+                        $days[$dayNum]['pending_request'] = [
+                            'id' => $req->id,
+                            'code' => $req->getDisplayCode(),
+                            'status' => $req->status,
+                            'status_label' => $req->getStatusLabel(),
+                            'request_type' => $req->request_type,
+                        ];
                     }
-                    $days[$dayNum]['descriptions'][] = "{$empItem->start_time}-{$empItem->end_time}: {$empItem->description}";
                     $cursor->addDay();
                 }
             }
 
-            // 2. Compare check-out time against Position schedule (Jenis B automatic overtime indicator)
+            // 2. Attach daily attendance IN/OUT + photos and compare check-out against Position schedule (Jenis B)
             /** @var Collection<int, Attendance> $empAttendances */
             $empAttendances = $attendancesByEmployee->get($emp->id, collect());
             foreach ($empAttendances as $att) {
@@ -774,25 +931,69 @@ class OvertimeService
                     $att->setRelation('position', $emp->position);
                 }
 
-                if (! $att->date || ! $att->check_out_at || ! $att->position) {
+                if (! $att->date) {
                     continue;
                 }
 
                 $dayNum = (int) $att->date->day;
-                $checkInWib = $att->check_in_at->timezone('Asia/Jakarta');
-                $checkOutWib = $att->check_out_at->timezone('Asia/Jakarta');
-                $days[$dayNum]['attendance_check_in'] = $checkInWib->format('H:i');
-                $days[$dayNum]['attendance_check_out'] = $checkOutWib->format('H:i');
+                if (! isset($days[$dayNum])) {
+                    continue;
+                }
 
-                $scheduleEnd = $this->attendanceCalculationService->getScheduledEndTime($att);
-                if ($checkOutWib->greaterThan($scheduleEnd)) {
-                    $excessMinutes = (int) $scheduleEnd->diffInMinutes($checkOutWib, false);
-                    // Count auto-overtime when >= 30 minutes beyond normal position schedule and no manual WITHOUT_LETTER already logged
-                    if ($excessMinutes >= 30 && $days[$dayNum]['hours_with_letter'] <= 0 && $days[$dayNum]['hours_without_letter'] <= 0) {
-                        $days[$dayNum]['hours_without_letter'] = round($excessMinutes / 60, 2);
-                        $days[$dayNum]['descriptions'][] = "Absen pulang {$checkOutWib->format('H:i')} melebihi jadwal {$scheduleEnd->format('H:i')} WIB";
+                $days[$dayNum]['has_attendance'] = true;
+                $days[$dayNum]['attendance_id'] = $att->id;
+                $days[$dayNum]['attendance_status'] = $att->getStatusLabel();
+                $days[$dayNum]['attendance_late_minutes'] = (int) $att->late_minutes;
+                $days[$dayNum]['attendance_is_fallback'] = (bool) $att->is_fallback;
+                $days[$dayNum]['attendance_notes'] = $att->notes;
+
+                $checkInWib = null;
+                $checkOutWib = null;
+
+                if ($att->check_in_at) {
+                    $checkInWib = $att->check_in_at->timezone('Asia/Jakarta');
+                    $days[$dayNum]['attendance_check_in'] = $checkInWib->format('H:i');
+                    $days[$dayNum]['attendance_check_in_photo'] = $resolvePhotoUrl($att->check_in_photo_path);
+                    $days[$dayNum]['attendance_check_in_distance'] = $att->check_in_distance_meters !== null
+                        ? round((float) $att->check_in_distance_meters, 1)
+                        : null;
+                }
+
+                if ($att->check_out_at) {
+                    $checkOutWib = $att->check_out_at->timezone('Asia/Jakarta');
+                    $days[$dayNum]['attendance_check_out'] = $checkOutWib->format('H:i');
+                    $days[$dayNum]['attendance_check_out_photo'] = $resolvePhotoUrl($att->check_out_photo_path);
+                    $days[$dayNum]['attendance_check_out_distance'] = $att->check_out_distance_meters !== null
+                        ? round((float) $att->check_out_distance_meters, 1)
+                        : null;
+
+                    if ($att->check_in_at && $att->position) {
+                        $scheduleEnd = $this->attendanceCalculationService->getScheduledEndTime($att);
+                        if ($checkOutWib->greaterThan($scheduleEnd)) {
+                            $excessMinutes = (int) $scheduleEnd->diffInMinutes($checkOutWib, false);
+                            // Count auto-overtime when >= 30 minutes beyond normal position schedule and no manual WITHOUT_LETTER already logged
+                            if ($excessMinutes >= 30 && $days[$dayNum]['hours_with_letter'] <= 0 && $days[$dayNum]['hours_without_letter'] <= 0) {
+                                $days[$dayNum]['hours_without_letter'] = round($excessMinutes / 60, 2);
+                                $days[$dayNum]['descriptions'][] = "Absen pulang {$checkOutWib->format('H:i')} melebihi jadwal {$scheduleEnd->format('H:i')} WIB";
+                            }
+                        }
                     }
                 }
+
+                // Suggest smart default overtime time window for Supervisor conversion from attendance
+                $isDayHoliday = isset($holidaysMap[$dayNum]);
+                $defaultStart = $isDayHoliday
+                    ? ($checkInWib ? $checkInWib->format('H:i') : '08:00')
+                    : ($att->position && $att->position->default_end_time
+                        ? substr((string) $att->position->default_end_time, 0, 5)
+                        : '17:00');
+                $defaultEnd = $checkOutWib ? $checkOutWib->format('H:i') : '19:00';
+                if ($defaultEnd <= $defaultStart) {
+                    $fallbackEnd = Carbon::createFromFormat('H:i', $defaultStart, 'Asia/Jakarta')->addHour();
+                    $defaultEnd = $fallbackEnd->format('H:i') > $defaultStart ? $fallbackEnd->format('H:i') : '23:59';
+                }
+                $days[$dayNum]['suggested_overtime_start'] = $defaultStart;
+                $days[$dayNum]['suggested_overtime_end'] = $defaultEnd;
             }
 
             // Summarize employee totals
@@ -857,6 +1058,7 @@ class OvertimeService
                 'employee_id' => $emp->id,
                 'employee_code' => $emp->employee_code,
                 'name' => $emp->full_name,
+                'photo_url' => $empPhotoUrl,
                 'position_name' => $emp->position?->name ?? 'PPNPN',
                 'hours_with_letter' => $empWithLetter,
                 'hours_without_letter' => $empWithoutLetter,
@@ -869,6 +1071,49 @@ class OvertimeService
                 'overtime_status_label' => $statusLabel,
                 'days' => $days,
             ];
+
+            foreach ($days as $dayNum => $cell) {
+                $entryPayload = [
+                    'employee_id' => $emp->id,
+                    'name' => $emp->full_name,
+                    'photo_url' => $empPhotoUrl,
+                    'position_name' => $emp->position?->name ?? 'PPNPN',
+                    'status' => $cell['status'],
+                    'hours_with_letter' => $cell['hours_with_letter'],
+                    'hours_without_letter' => $cell['hours_without_letter'],
+                    'total_hours' => $cell['total_hours'],
+                    'letters' => $cell['letters'],
+                    'descriptions' => $cell['descriptions'],
+                    'approved_sptpl_id' => $cell['approved_sptpl_id'],
+                    'pending_request' => $cell['pending_request'],
+                    'has_attendance' => $cell['has_attendance'],
+                    'attendance_id' => $cell['attendance_id'],
+                    'attendance_status' => $cell['attendance_status'],
+                    'late_minutes' => $cell['attendance_late_minutes'],
+                    'is_fallback' => $cell['attendance_is_fallback'],
+                    'check_in' => $cell['attendance_check_in'],
+                    'check_out' => $cell['attendance_check_out'],
+                    'check_in_photo' => $cell['attendance_check_in_photo'],
+                    'check_out_photo' => $cell['attendance_check_out_photo'],
+                    'check_in_distance' => $cell['attendance_check_in_distance'],
+                    'check_out_distance' => $cell['attendance_check_out_distance'],
+                    'suggested_overtime_start' => $cell['suggested_overtime_start'],
+                    'suggested_overtime_end' => $cell['suggested_overtime_end'],
+                ];
+
+                if ($cell['has_attendance']) {
+                    $calendarDays[$dayNum]['attendance_entries'][] = $entryPayload;
+                    $calendarDays[$dayNum]['attendance_employee_count']++;
+                }
+
+                if ($cell['total_hours'] > 0) {
+                    $calendarDays[$dayNum]['overtime_entries'][] = $entryPayload;
+                    $calendarDays[$dayNum]['overtime_employee_count']++;
+                    $calendarDays[$dayNum]['hours_with_letter'] = round($calendarDays[$dayNum]['hours_with_letter'] + $cell['hours_with_letter'], 2);
+                    $calendarDays[$dayNum]['hours_without_letter'] = round($calendarDays[$dayNum]['hours_without_letter'] + $cell['hours_without_letter'], 2);
+                    $calendarDays[$dayNum]['total_hours'] = round($calendarDays[$dayNum]['total_hours'] + $cell['total_hours'], 2);
+                }
+            }
         }
 
         $masterOrder = $includeMasterAndHolidays
@@ -884,6 +1129,10 @@ class OvertimeService
             'month_name' => $monthName,
             'days_in_month' => $daysInMonth,
             'holidays' => $holidaysMap,
+            'calendar_days' => $calendarDays,
+            'calendar_weeks' => $calendar['weeks'],
+            'month_holidays' => $calendar['month_holidays'],
+            'calendar_summary' => $calendar['summary'],
             'master_order' => $masterOrder,
             'items' => $items,
             'totals' => [
@@ -894,6 +1143,37 @@ class OvertimeService
                 'total_hours' => round($grandHoursWithLetter + $grandHoursWithoutLetter, 2),
             ],
         ];
+    }
+
+    /**
+     * Check whether an overtime request originates from a Supervisor/Admin conversion
+     * of a verified employee attendance record.
+     */
+    private function isVerifiedAttendanceConversion(OvertimeRequest $request, User $actor): bool
+    {
+        if (! $actor->hasRole('admin') && ! $actor->hasRole('supervisor') && ! $actor->hasRole('atasan')) {
+            return false;
+        }
+
+        if ($request->request_type !== OvertimeRequest::TYPE_WITH_LETTER) {
+            return false;
+        }
+
+        $summary = is_array($request->imported_pdf_summary) ? $request->imported_pdf_summary : [];
+        if (($summary['source'] ?? null) !== 'attendance_conversion') {
+            return false;
+        }
+
+        $attendanceId = (int) ($summary['attendance_id'] ?? 0);
+        if ($attendanceId <= 0 || ! $request->start_date) {
+            return false;
+        }
+
+        return Attendance::query()
+            ->where('id', $attendanceId)
+            ->whereDate('date', $request->start_date->toDateString())
+            ->whereNotNull('check_in_at')
+            ->exists();
     }
 
     /**
@@ -909,7 +1189,8 @@ class OvertimeService
         Carbon $startDate,
         Carbon $endDate,
         array $rawItems,
-        ?int $ignoreRequestId = null
+        ?int $ignoreRequestId = null,
+        bool $allowPastDateFromVerifiedAttendance = false
     ): array {
         $nowWib = Carbon::now('Asia/Jakarta');
         $today = $nowWib->copy()->startOfDay();
@@ -921,7 +1202,8 @@ class OvertimeService
         }
 
         // #5: Overtime cannot be submitted after the overtime date has already passed
-        if ($startDate->lt($today)) {
+        // (except when Supervisor/Admin converts a verified employee Attendance record into SPTPL).
+        if (! $allowPastDateFromVerifiedAttendance && $startDate->lt($today)) {
             throw ValidationException::withMessages([
                 'start_date' => 'Pengajuan lembur tidak dapat dibuat untuk tanggal yang sudah berlalu.',
             ]);

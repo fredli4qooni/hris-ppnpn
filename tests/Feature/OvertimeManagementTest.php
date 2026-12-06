@@ -2,20 +2,25 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Pages\OvertimeRecapPage;
 use App\Models\Attendance;
 use App\Models\Employee;
+use App\Models\Holiday;
 use App\Models\OvertimeRequest;
 use App\Models\OvertimeSetting;
 use App\Models\Position;
 use App\Models\User;
 use App\Notifications\OvertimeStatusChangedNotification;
+use App\Services\IndonesianHolidayCalendarService;
 use App\Services\MonthlyClosingService;
 use App\Services\OvertimePdfImportService;
 use App\Services\OvertimeService;
 use Carbon\Carbon;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class OvertimeManagementTest extends TestCase
@@ -432,6 +437,198 @@ class OvertimeManagementTest extends TestCase
                 ->get(route('admin.overtime.recap.excel', ['year' => 2026, 'month' => 11]));
             $excelResp->assertOk();
             $this->assertStringContainsString('text/csv', (string) $excelResp->headers->get('content-type'));
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_indonesian_national_holiday_calendar_is_seeded_and_rendered_on_overtime_recap(): void
+    {
+        // Seeded via DatabaseSeeder -> IndonesianHolidaySeeder (2025, 2026, 2027)
+        $this->assertDatabaseHas('holidays', [
+            'date' => '2026-08-17 00:00:00',
+            'name' => 'Proklamasi Kemerdekaan Republik Indonesia',
+            'is_national_holiday' => true,
+        ]);
+        $this->assertDatabaseHas('holidays', [
+            'date' => '2026-12-25 00:00:00',
+            'name' => 'Kelahiran Yesus Kristus (Hari Raya Natal)',
+            'is_national_holiday' => true,
+        ]);
+        $this->assertDatabaseHas('holidays', [
+            'date' => '2026-12-24 00:00:00',
+            'name' => 'Cuti Bersama Kelahiran Yesus Kristus (Natal)',
+            'is_national_holiday' => false,
+        ]);
+
+        // Recap data for December 2026 includes complete Indonesian day names, red dates, and weeks grid
+        $recap = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+
+        $this->assertSame('Jumat', $recap['calendar_days'][25]['day_name']);
+        $this->assertSame('Jum', $recap['calendar_days'][25]['day_short']);
+        $this->assertTrue($recap['calendar_days'][25]['is_national_holiday']);
+        $this->assertTrue($recap['calendar_days'][25]['is_red_date']);
+        $this->assertSame('Kelahiran Yesus Kristus (Hari Raya Natal)', $recap['calendar_days'][25]['holiday_name']);
+
+        $this->assertSame('Kamis', $recap['calendar_days'][24]['day_name']);
+        $this->assertTrue($recap['calendar_days'][24]['is_collective_leave']);
+        $this->assertFalse($recap['calendar_days'][24]['is_national_holiday']);
+
+        $this->assertSame('Minggu', $recap['calendar_days'][6]['day_name']);
+        $this->assertTrue($recap['calendar_days'][6]['is_sunday']);
+        $this->assertTrue($recap['calendar_days'][6]['is_red_date']);
+
+        $this->assertCount(2, $recap['month_holidays']);
+        $this->assertGreaterThanOrEqual(4, count($recap['calendar_weeks']));
+
+        // Fallback still provides official SKB 3 Menteri holidays even if year is unseeded in DB
+        Holiday::query()->whereYear('date', 2026)->delete();
+        $fallbackEntries = app(IndonesianHolidayCalendarService::class)->getMonthHolidayEntries(2026, 12);
+        $this->assertArrayHasKey(25, $fallbackEntries);
+        $this->assertArrayHasKey(24, $fallbackEntries);
+
+        // Restore seeded records and verify Filament Recap & PDF export render complete Indonesian calendar
+        app(IndonesianHolidayCalendarService::class)->syncToDatabase(2026);
+
+        // Add attendance with IN/OUT timestamps & photo paths so interactive photo inspection is verified
+        Attendance::create([
+            'employee_id' => $this->employee->id,
+            'position_id' => $this->employee->position_id,
+            'date' => '2026-12-07',
+            'check_in_at' => Carbon::create(2026, 12, 7, 7, 12, 0, 'Asia/Jakarta'),
+            'check_out_at' => Carbon::create(2026, 12, 7, 17, 10, 0, 'Asia/Jakarta'),
+            'check_in_photo_path' => 'attendances/2026/12/in_test.jpg',
+            'check_out_photo_path' => 'attendances/2026/12/out_test.jpg',
+            'check_in_distance_meters' => 14.5,
+            'check_out_distance_meters' => 18.2,
+            'status' => Attendance::STATUS_ON_TIME,
+            'late_minutes' => 0,
+            'early_leave_minutes' => 0,
+        ]);
+
+        $recapWithPhotos = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+        $day7 = $recapWithPhotos['items'][$this->employee->id]['days'][7];
+
+        $this->assertTrue($day7['has_attendance']);
+        $this->assertSame('07:12', $day7['attendance_check_in']);
+        $this->assertSame('17:10', $day7['attendance_check_out']);
+        $this->assertStringContainsString('attendances/2026/12/in_test.jpg', (string) $day7['attendance_check_in_photo']);
+        $this->assertStringContainsString('attendances/2026/12/out_test.jpg', (string) $day7['attendance_check_out_photo']);
+        $this->assertSame(1, $recapWithPhotos['calendar_days'][7]['attendance_employee_count']);
+
+        $this->actingAs($this->masYudha)
+            ->get('/admin/overtime-recap-page?year=2026&month=12')
+            ->assertOk()
+            ->assertSee('Kalender Nasional Indonesia')
+            ->assertSee('Kelahiran Yesus Kristus (Hari Raya Natal)')
+            ->assertSee('Cuti Bersama Kelahiran Yesus Kristus (Natal)')
+            ->assertSee('Tanggal Merah')
+            ->assertSee('attendances\/2026\/12\/in_test.jpg', false)
+            ->assertSee('attendances\/2026\/12\/out_test.jpg', false)
+            ->assertDontSee('Tarif')
+            ->assertDontSee('Rp ');
+
+        $this->actingAs($this->pakDedi)
+            ->get(route('admin.overtime.recap.pdf', ['year' => 2026, 'month' => 12]))
+            ->assertOk()
+            ->assertSee('Kelahiran Yesus Kristus (Hari Raya Natal)')
+            ->assertSee('Cuti Bersama Kelahiran Yesus Kristus (Natal)')
+            ->assertDontSee('Tarif')
+            ->assertDontSee('Rp ');
+    }
+
+    public function test_supervisor_can_create_sptpl_directly_from_initiative_overtime_attendance(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 6, 14, 0, 0, 'Asia/Jakarta'));
+
+        try {
+            $supervisor = User::where('username', 'supervisor')->firstOrFail();
+            $posEnd = substr((string) ($this->employee->position->default_end_time ?? '17:00:00'), 0, 5);
+            $checkOutTime = Carbon::parse('2026-12-03 '.$posEnd, 'Asia/Jakarta')->addMinutes(150); // +2.5 hours initiative overtime
+
+            $attendance = Attendance::create([
+                'employee_id' => $this->employee->id,
+                'position_id' => $this->employee->position_id,
+                'date' => '2026-12-03',
+                'check_in_at' => Carbon::create(2026, 12, 3, 7, 15, 0, 'Asia/Jakarta'),
+                'check_out_at' => $checkOutTime,
+                'check_in_photo_path' => 'attendances/2026/12/in_init.jpg',
+                'check_out_photo_path' => 'attendances/2026/12/out_init.jpg',
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            // Before conversion: detected as 2.5h Jenis B without letter, with suggested time window
+            $recapBefore = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+            $day3Before = $recapBefore['items'][$this->employee->id]['days'][3];
+            $this->assertSame(2.5, (float) $day3Before['hours_without_letter']);
+            $this->assertSame(0.0, (float) $day3Before['hours_with_letter']);
+            $this->assertSame($attendance->id, $day3Before['attendance_id']);
+            $this->assertSame($posEnd, $day3Before['suggested_overtime_start']);
+            $this->assertSame($checkOutTime->format('H:i'), $day3Before['suggested_overtime_end']);
+
+            // Karyawan cannot convert attendance into SPTPL
+            try {
+                $this->overtimeService->createSptplFromAttendance(
+                    $this->employeeUser,
+                    $attendance,
+                    $posEnd,
+                    $checkOutTime->format('H:i'),
+                    'Lembur inisiatif karyawan'
+                );
+                $this->fail('Expected AuthorizationException for karyawan.');
+            } catch (AuthorizationException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+
+            // Supervisor converts directly from OvertimeRecapPage Livewire action
+            $this->actingAs($supervisor);
+            Livewire::withQueryParams(['year' => 2026, 'month' => 12])
+                ->test(OvertimeRecapPage::class)
+                ->call(
+                    'createSptplFromAttendance',
+                    $attendance->id,
+                    $posEnd,
+                    $checkOutTime->format('H:i'),
+                    'Penyelesaian rekonsiliasi inisiatif akhir tahun',
+                    true
+                )
+                ->assertReturned(fn (array $res): bool => $res['ok'] === true && str_starts_with((string) $res['code'], 'DRF-SPTPL-'));
+
+            $created = OvertimeRequest::where('proposer_id', $supervisor->id)->firstOrFail();
+            $this->assertSame(OvertimeRequest::TYPE_WITH_LETTER, $created->request_type);
+            $this->assertSame(OvertimeRequest::STATUS_SUBMITTED, $created->status);
+            $this->assertSame('2026-12-03', $created->start_date->toDateString());
+            $this->assertSame('attendance_conversion', $created->imported_pdf_summary['source']);
+
+            // Recap immediately reflects pending SPTPL and blocks duplicate conversion
+            $recapPending = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+            $this->assertNotNull($recapPending['items'][$this->employee->id]['days'][3]['pending_request']);
+
+            try {
+                $this->overtimeService->createSptplFromAttendance(
+                    $supervisor,
+                    $attendance,
+                    $posEnd,
+                    $checkOutTime->format('H:i'),
+                    'Percobaan duplikat'
+                );
+                $this->fail('Expected ValidationException on duplicate conversion.');
+            } catch (ValidationException $e) {
+                $this->assertArrayHasKey('items', $e->errors());
+            }
+
+            // Atasan (Pak Dedi) approves -> switches from Jenis B to official SPTPL with locked number
+            $approved = $this->overtimeService->approve($created->fresh(), $this->pakDedi)['request'];
+            $this->assertSame(OvertimeRequest::STATUS_APPROVED, $approved->status);
+            $this->assertNotNull($approved->letter_number);
+
+            $recapAfter = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+            $day3After = $recapAfter['items'][$this->employee->id]['days'][3];
+            $this->assertSame(2.5, (float) $day3After['hours_with_letter']);
+            $this->assertSame(0.0, (float) $day3After['hours_without_letter']);
+            $this->assertSame($approved->id, $day3After['approved_sptpl_id']);
         } finally {
             Carbon::setTestNow();
         }

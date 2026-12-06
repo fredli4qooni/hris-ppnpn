@@ -20,6 +20,7 @@ class DatabaseSeeder extends Seeder
             DefaultOfficeLocationSeeder::class,
             SuperAdminUserSeeder::class,
             ViolationCatalogSeeder::class,
+            IndonesianHolidaySeeder::class,
         ]);
     }
 }

@@ -4,10 +4,10 @@
         .scc-container { font-family: inherit; }
         .scc-card {
             background-color: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #d5e0ec;
             border-radius: 16px;
             padding: 16px;
-            box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
+            box-shadow: 0 4px 16px -4px rgba(11, 42, 74, 0.07), 0 1px 3px rgba(11, 42, 74, 0.04);
         }
         .scc-badge-pulse {
             animation: scc-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
@@ -30,14 +30,14 @@
 
     <div class="scc-container space-y-6">
         <!-- Control Header & Filters -->
-        <div class="scc-card">
-            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-100 pb-4">
+        <div class="bg-white border border-[#D5E0EC] rounded-2xl shadow-sm overflow-hidden">
+            <div class="p-4 bg-gradient-to-r from-[#091F3A] via-[#0F3566] to-[#0058A8] text-white border-b-2 border-[#F8B810] flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                    <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
-                        <span class="w-3 h-3 rounded-full bg-emerald-500 animate-ping"></span>
+                    <h2 class="text-base font-extrabold text-white flex items-center gap-2">
+                        <span class="w-3 h-3 rounded-full bg-emerald-400 animate-ping"></span>
                         <span>Pusat Kendali Operasional Supervisor Lapangan</span>
                     </h2>
-                    <p class="text-xs text-gray-500 mt-0.5">
+                    <p class="text-xs text-blue-100/90 mt-0.5">
                         Pemantauan langsung kehadiran personil harian, deteksi keterlambatan, & eksekusi antrean tindakan cepat (FR-702)
                     </p>
                 </div>
@@ -45,12 +45,12 @@
                 <!-- Global Action Badges -->
                 <div class="flex items-center gap-2 flex-wrap">
                     @if($metrics['total_queue'] > 0)
-                        <span class="px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1.5 scc-badge-pulse">
-                            <span class="w-2 h-2 rounded-full bg-rose-600"></span>
+                        <span class="px-3 py-1 rounded-full text-xs font-bold bg-rose-500 text-white border border-rose-300/60 flex items-center gap-1.5 scc-badge-pulse">
+                            <span class="w-2 h-2 rounded-full bg-white"></span>
                             <span>{{ $metrics['total_queue'] }} Tugas Butuh Tindakan Segera</span>
                         </span>
                     @else
-                        <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1.5">
+                        <span class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-100 border border-emerald-300/40 flex items-center gap-1.5">
                             <span>✓</span>
                             <span>Seluruh Antrean Selesai Ditelaah</span>
                         </span>
@@ -59,7 +59,7 @@
             </div>
 
             <!-- Filter Controls -->
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4">
                 <!-- Date Filter -->
                 <div>
                     <label class="block text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-1">Tanggal Presensi</label>

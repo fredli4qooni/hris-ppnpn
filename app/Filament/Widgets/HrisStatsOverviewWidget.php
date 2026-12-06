@@ -14,6 +14,13 @@ class HrisStatsOverviewWidget extends BaseWidget
 {
     protected static ?int $sort = 2;
 
+    protected int|string|array $columnSpan = 'full';
+
+    protected function getColumns(): int
+    {
+        return 4;
+    }
+
     protected function getStats(): array
     {
         $today = now('Asia/Jakarta')->toDateString();
@@ -28,26 +35,30 @@ class HrisStatsOverviewWidget extends BaseWidget
 
         return [
             Stat::make('Pegawai PPNPN Aktif', "{$activeEmployees} Personil")
-                ->description('Total personil PPNPN terdaftar aktif')
+                ->description('Personil PPNPN terdaftar aktif')
                 ->descriptionIcon(Heroicon::OutlinedUsers)
                 ->color('primary')
+                ->extraAttributes(['class' => 'djpb-stat-card djpb-stat-primary'])
                 ->url(route('filament.admin.resources.employees.index')),
 
             Stat::make('Presensi Hari Ini', "{$attendancesToday} Kehadiran")
-                ->description('Log kehadiran terverifikasi tanggal ini')
+                ->description('Kehadiran terverifikasi hari ini')
                 ->descriptionIcon(Heroicon::OutlinedCheckCircle)
-                ->color('success'),
+                ->color('success')
+                ->extraAttributes(['class' => 'djpb-stat-card djpb-stat-success']),
 
             Stat::make('Pengajuan Cuti / Izin Pending', "{$pendingLeaves} Permohonan")
-                ->description('Permohonan menunggu verifikasi atasan')
+                ->description('Menunggu persetujuan atasan')
                 ->descriptionIcon(Heroicon::OutlinedClock)
                 ->color($pendingLeaves > 0 ? 'warning' : 'gray')
+                ->extraAttributes(['class' => 'djpb-stat-card djpb-stat-warning'])
                 ->url(route('filament.admin.resources.leave-requests.index')),
 
             Stat::make('Sanksi & SPK Aktif', "{$activeSanctions} Kasus")
-                ->description('Penegakan disiplin dalam masa berlaku')
+                ->description('Penegakan disiplin berlaku')
                 ->descriptionIcon(Heroicon::OutlinedExclamationTriangle)
                 ->color($activeSanctions > 0 ? 'danger' : 'success')
+                ->extraAttributes(['class' => 'djpb-stat-card '.($activeSanctions > 0 ? 'djpb-stat-danger' : 'djpb-stat-success')])
                 ->url(route('filament.admin.resources.violation-sanctions.index')),
         ];
     }

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Attendance;
 use App\Models\AuditLog;
 use App\Models\Employee;
+use App\Models\EmployeeMonthlySalary;
 use App\Models\MonthlyPeriodClosing;
 use App\Models\User;
 use App\Models\ViolationSanction;
@@ -12,6 +13,7 @@ use Carbon\Carbon;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class MonthlyClosingService
 {
@@ -146,6 +148,15 @@ class MonthlyClosingService
             ->get()
             ->groupBy('employee_id');
 
+        // Batch load period-specific base salaries & snapshots (1 query, eliminates N+1)
+        /** @var Collection<int, EmployeeMonthlySalary> $monthlySalaries */
+        $monthlySalaries = EmployeeMonthlySalary::query()
+            ->where('period_year', $year)
+            ->where('period_month', $month)
+            ->whereIn('employee_id', $employeeIds)
+            ->get()
+            ->keyBy('employee_id');
+
         $overtimeRecap = $this->overtimeService->getMonthlyOvertimeRecap(
             $year,
             $month,
@@ -158,7 +169,13 @@ class MonthlyClosingService
         $overtimeLetterEmployees = [];
 
         foreach ($employees as $employee) {
-            $baseSalary = (float) ($employee->base_salary ?? 0.00);
+            /** @var EmployeeMonthlySalary|null $monthlySalary */
+            $monthlySalary = $monthlySalaries->get($employee->id);
+            $defaultBaseSalary = (float) ($employee->base_salary ?? 0.00);
+            $baseSalary = $monthlySalary ? (float) $monthlySalary->base_salary : $defaultBaseSalary;
+            $hasSalaryOverride = $monthlySalary !== null;
+            $isSalarySnapshot = (bool) ($monthlySalary?->is_snapshot ?? false);
+            $salaryNotes = $monthlySalary?->notes;
 
             /** @var Collection<int, Attendance> $attendances */
             $attendances = $allAttendances->get($employee->id, collect());
@@ -245,6 +262,10 @@ class MonthlyClosingService
                 'position_code' => $employee->position?->code ?? '-',
                 'position_name' => $employee->position?->name ?? 'PPNPN',
                 'base_salary' => $baseSalary,
+                'default_base_salary' => $defaultBaseSalary,
+                'has_salary_override' => $hasSalaryOverride,
+                'is_salary_snapshot' => $isSalarySnapshot,
+                'salary_notes' => $salaryNotes,
                 'total_attendance_days' => $attendances->count(),
                 'on_time_count' => $onTimeCount,
                 'tolerance_count' => $toleranceCount,
@@ -332,40 +353,270 @@ class MonthlyClosingService
         $payrollData = $this->getPayrollData($year, $month);
         $totals = $payrollData['totals'];
 
-        $closing = MonthlyPeriodClosing::updateOrCreate(
-            [
-                'period_year' => $year,
-                'period_month' => $month,
-            ],
-            [
-                'is_locked' => true,
-                'closed_by_admin_id' => $user->id,
-                'closed_at' => Carbon::now('Asia/Jakarta'),
-                'total_employees_processed' => $totals['total_employees'],
-                'total_base_salary' => $totals['total_base_salary'],
-                'total_deductions_amount' => $totals['total_deductions_amount'],
-                'total_net_salary' => $totals['total_net_salary'],
-                'notes' => $notes,
-            ]
-        );
+        return DB::transaction(function () use ($year, $month, $user, $notes, $payrollData, $totals): MonthlyPeriodClosing {
+            foreach ($payrollData['items'] as $item) {
+                EmployeeMonthlySalary::updateOrCreate(
+                    [
+                        'employee_id' => $item['employee_id'],
+                        'period_year' => $year,
+                        'period_month' => $month,
+                    ],
+                    [
+                        'base_salary' => $item['base_salary'],
+                        'is_snapshot' => true,
+                        'notes' => $item['salary_notes'] ?: "Snapshot resmi penutupan periode {$payrollData['period_label']}",
+                        'updated_by' => $user->id,
+                    ]
+                );
+            }
+
+            $closing = MonthlyPeriodClosing::updateOrCreate(
+                [
+                    'period_year' => $year,
+                    'period_month' => $month,
+                ],
+                [
+                    'is_locked' => true,
+                    'closed_by_admin_id' => $user->id,
+                    'closed_at' => Carbon::now('Asia/Jakarta'),
+                    'total_employees_processed' => $totals['total_employees'],
+                    'total_base_salary' => $totals['total_base_salary'],
+                    'total_deductions_amount' => $totals['total_deductions_amount'],
+                    'total_net_salary' => $totals['total_net_salary'],
+                    'notes' => $notes,
+                ]
+            );
+
+            AuditLog::create([
+                'user_id' => $user->id,
+                'action' => 'MONTHLY_PERIOD_CLOSED',
+                'entity_type' => MonthlyPeriodClosing::class,
+                'entity_id' => $closing->id,
+                'new_values' => [
+                    'year' => $year,
+                    'month' => $month,
+                    'totals' => $totals,
+                    'notes' => $notes,
+                ],
+                'ip_address' => request()?->ip(),
+                'user_agent' => request()?->userAgent(),
+                'created_at' => Carbon::now('Asia/Jakarta'),
+            ]);
+
+            return $closing;
+        });
+    }
+
+    /**
+     * Update an employee's base salary for a specific open monthly period, optionally applying it
+     * as their new default salary going forward while snapshotting prior months so history stays intact.
+     *
+     * @throws AuthorizationException|DomainException
+     */
+    public function updateEmployeeMonthlySalary(
+        Employee $employee,
+        int $year,
+        int $month,
+        float $newBaseSalary,
+        bool $applyAsDefault,
+        ?string $notes,
+        User $actor
+    ): EmployeeMonthlySalary {
+        if (! $actor->hasRole('admin')) {
+            throw new AuthorizationException('Hanya Admin yang berwenang mengubah gaji pokok pada Kalkulator Rekapitulasi.');
+        }
+
+        if (MonthlyPeriodClosing::isPeriodLocked($year, $month)) {
+            throw new DomainException('Periode ini sudah terkunci (READ ONLY). Buka kunci periode terlebih dahulu untuk mengubah gaji.');
+        }
+
+        if ($newBaseSalary <= 0) {
+            throw new DomainException('Nominal gaji pokok harus lebih besar dari Rp 0.');
+        }
+
+        $cleanSalary = round($newBaseSalary, 2);
+        $cleanNotes = trim((string) $notes) !== '' ? trim((string) $notes) : null;
+
+        return DB::transaction(function () use ($employee, $year, $month, $cleanSalary, $applyAsDefault, $cleanNotes, $actor): EmployeeMonthlySalary {
+            $oldDefaultSalary = (float) ($employee->base_salary ?? 0.00);
+            $existingRecord = EmployeeMonthlySalary::query()
+                ->where('employee_id', $employee->id)
+                ->where('period_year', $year)
+                ->where('period_month', $month)
+                ->first();
+            $oldPeriodSalary = $existingRecord ? (float) $existingRecord->base_salary : $oldDefaultSalary;
+
+            if ($applyAsDefault && $oldDefaultSalary > 0 && abs($oldDefaultSalary - $cleanSalary) > 0.001) {
+                $this->preservePriorPeriodSalariesBeforeDefaultChange($employee, $year, $month, $oldDefaultSalary, $actor);
+
+                $employee->update([
+                    'base_salary' => $cleanSalary,
+                ]);
+            }
+
+            $record = EmployeeMonthlySalary::updateOrCreate(
+                [
+                    'employee_id' => $employee->id,
+                    'period_year' => $year,
+                    'period_month' => $month,
+                ],
+                [
+                    'base_salary' => $cleanSalary,
+                    'is_snapshot' => false,
+                    'notes' => $cleanNotes,
+                    'updated_by' => $actor->id,
+                ]
+            );
+
+            AuditLog::create([
+                'user_id' => $actor->id,
+                'action' => 'EMPLOYEE_MONTHLY_SALARY_UPDATED',
+                'entity_type' => EmployeeMonthlySalary::class,
+                'entity_id' => $record->id,
+                'old_values' => [
+                    'employee_id' => $employee->id,
+                    'period_year' => $year,
+                    'period_month' => $month,
+                    'period_base_salary' => $oldPeriodSalary,
+                    'default_base_salary' => $oldDefaultSalary,
+                ],
+                'new_values' => [
+                    'employee_id' => $employee->id,
+                    'period_year' => $year,
+                    'period_month' => $month,
+                    'period_base_salary' => $cleanSalary,
+                    'default_base_salary' => $applyAsDefault ? $cleanSalary : $oldDefaultSalary,
+                    'apply_as_default' => $applyAsDefault,
+                    'notes' => $cleanNotes,
+                ],
+                'ip_address' => request()?->ip(),
+                'user_agent' => request()?->userAgent(),
+                'created_at' => Carbon::now('Asia/Jakarta'),
+            ]);
+
+            return $record;
+        });
+    }
+
+    /**
+     * Remove a period-specific salary override on an open month so the employee falls back to master base_salary.
+     *
+     * @throws AuthorizationException|DomainException
+     */
+    public function resetEmployeeMonthlySalary(Employee $employee, int $year, int $month, User $actor): bool
+    {
+        if (! $actor->hasRole('admin')) {
+            throw new AuthorizationException('Hanya Admin yang berwenang mengatur ulang gaji periode.');
+        }
+
+        if (MonthlyPeriodClosing::isPeriodLocked($year, $month)) {
+            throw new DomainException('Periode ini sudah terkunci (READ ONLY) dan tidak dapat diubah.');
+        }
+
+        $record = EmployeeMonthlySalary::query()
+            ->where('employee_id', $employee->id)
+            ->where('period_year', $year)
+            ->where('period_month', $month)
+            ->first();
+
+        if (! $record) {
+            return false;
+        }
+
+        $oldValues = [
+            'employee_id' => $employee->id,
+            'period_year' => $year,
+            'period_month' => $month,
+            'base_salary' => (float) $record->base_salary,
+            'notes' => $record->notes,
+        ];
+
+        $record->delete();
 
         AuditLog::create([
-            'user_id' => $user->id,
-            'action' => 'MONTHLY_PERIOD_CLOSED',
-            'entity_type' => MonthlyPeriodClosing::class,
-            'entity_id' => $closing->id,
+            'user_id' => $actor->id,
+            'action' => 'EMPLOYEE_MONTHLY_SALARY_RESET',
+            'entity_type' => Employee::class,
+            'entity_id' => $employee->id,
+            'old_values' => $oldValues,
             'new_values' => [
-                'year' => $year,
-                'month' => $month,
-                'totals' => $totals,
-                'notes' => $notes,
+                'employee_id' => $employee->id,
+                'period_year' => $year,
+                'period_month' => $month,
+                'fallback_default_salary' => (float) $employee->base_salary,
             ],
-            'ip_address' => request()->ip(),
-            'user_agent' => request()->userAgent(),
+            'ip_address' => request()?->ip(),
+            'user_agent' => request()?->userAgent(),
             'created_at' => Carbon::now('Asia/Jakarta'),
         ]);
 
-        return $closing;
+        return true;
+    }
+
+    /**
+     * Snapshot prior months with the employee's old default salary before changing `employees.base_salary`,
+     * guaranteeing earlier months never drift when salary changes for an upcoming month.
+     */
+    private function preservePriorPeriodSalariesBeforeDefaultChange(
+        Employee $employee,
+        int $targetYear,
+        int $targetMonth,
+        float $oldDefaultSalary,
+        User $actor
+    ): void {
+        $targetStart = Carbon::createFromDate($targetYear, $targetMonth, 1, 'Asia/Jakarta')->startOfDay();
+        $periods = [];
+
+        // Always protect the immediately preceding month
+        $prevMonth = $targetStart->copy()->subMonth();
+        $periods[$prevMonth->format('Y-m')] = [(int) $prevMonth->year, (int) $prevMonth->month];
+
+        // Protect any earlier period recorded in monthly_period_closings
+        $priorClosings = MonthlyPeriodClosing::query()
+            ->where(function ($query) use ($targetYear, $targetMonth): void {
+                $query->where('period_year', '<', $targetYear)
+                    ->orWhere(function ($q) use ($targetYear, $targetMonth): void {
+                        $q->where('period_year', $targetYear)
+                            ->where('period_month', '<', $targetMonth);
+                    });
+            })
+            ->get(['period_year', 'period_month']);
+
+        foreach ($priorClosings as $closing) {
+            $key = sprintf('%04d-%02d', $closing->period_year, $closing->period_month);
+            $periods[$key] = [(int) $closing->period_year, (int) $closing->period_month];
+        }
+
+        // Protect any earlier month where this employee already has attendance records
+        $priorAttendanceDates = Attendance::query()
+            ->where('employee_id', $employee->id)
+            ->whereDate('date', '<', $targetStart->toDateString())
+            ->pluck('date');
+
+        foreach ($priorAttendanceDates as $attDate) {
+            if (! $attDate) {
+                continue;
+            }
+            $parsed = Carbon::parse($attDate, 'Asia/Jakarta');
+            $key = $parsed->format('Y-m');
+            $periods[$key] = [(int) $parsed->year, (int) $parsed->month];
+        }
+
+        foreach ($periods as [$py, $pm]) {
+            EmployeeMonthlySalary::firstOrCreate(
+                [
+                    'employee_id' => $employee->id,
+                    'period_year' => $py,
+                    'period_month' => $pm,
+                ],
+                [
+                    'base_salary' => $oldDefaultSalary,
+                    'is_snapshot' => true,
+                    'notes' => 'Snapshot otomatis sebelum pembaruan gaji pokok default',
+                    'updated_by' => $actor->id,
+                ]
+            );
+        }
     }
 
     /**

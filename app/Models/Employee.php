@@ -129,6 +129,14 @@ class Employee extends Model
     }
 
     /**
+     * Period-specific monthly base salary overrides & closing snapshots.
+     */
+    public function monthlySalaries(): HasMany
+    {
+        return $this->hasMany(EmployeeMonthlySalary::class);
+    }
+
+    /**
      * Discipline and SPK violation records.
      */
     public function violations(): HasMany

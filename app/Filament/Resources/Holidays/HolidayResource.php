@@ -5,6 +5,7 @@ namespace App\Filament\Resources\Holidays;
 use App\Filament\Resources\Holidays\Pages\ManageHolidays;
 use App\Models\Holiday;
 use App\Models\User;
+use App\Services\IndonesianHolidayCalendarService;
 use BackedEnum;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteAction;
@@ -17,9 +18,10 @@ use Filament\Forms\Components\Toggle;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
-use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Auth;
 
@@ -86,10 +88,11 @@ class HolidayResource extends Resource
                     ->label('Keterangan Hari Libur')
                     ->required()
                     ->maxLength(150)
-                    ->placeholder('Contoh: Hari Raya Idul Fitri / Cuti Bersama'),
+                    ->placeholder('Contoh: Hari Raya Idulfitri / Cuti Bersama'),
 
                 Toggle::make('is_national_holiday')
-                    ->label('Hari Libur Nasional / Cuti Bersama')
+                    ->label('Tanggal Merah (Hari Libur Nasional)')
+                    ->helperText('Aktifkan untuk Hari Libur Nasional resmi. Nonaktifkan untuk Cuti Bersama atau Libur Instansi.')
                     ->default(true),
 
                 Textarea::make('notes')
@@ -108,21 +111,50 @@ class HolidayResource extends Resource
                     ->date('d M Y')
                     ->sortable(),
 
+                TextColumn::make('day_name')
+                    ->label('Hari')
+                    ->state(fn (Holiday $record): string => $record->date
+                        ? (IndonesianHolidayCalendarService::DAY_NAMES[(int) $record->date->dayOfWeekIso] ?? '-')
+                        : '-')
+                    ->badge()
+                    ->color(fn (Holiday $record): string => $record->date && $record->date->isWeekend() ? 'danger' : 'gray'),
+
                 TextColumn::make('name')
                     ->label('Keterangan Hari Libur')
                     ->searchable()
                     ->weight('bold'),
 
-                IconColumn::make('is_national_holiday')
-                    ->label('Libur Nasional')
-                    ->boolean(),
+                TextColumn::make('is_national_holiday')
+                    ->label('Kategori')
+                    ->badge()
+                    ->formatStateUsing(fn (bool $state): string => $state ? 'Libur Nasional' : 'Cuti Bersama / Instansi')
+                    ->color(fn (bool $state): string => $state ? 'danger' : 'warning'),
 
                 TextColumn::make('notes')
                     ->label('Catatan')
-                    ->limit(40)
+                    ->limit(45)
                     ->placeholder('-'),
             ])
-            ->defaultSort('date', 'desc')
+            ->filters([
+                SelectFilter::make('year')
+                    ->label('Tahun')
+                    ->options([
+                        '2025' => 'Tahun 2025',
+                        '2026' => 'Tahun 2026',
+                        '2027' => 'Tahun 2027',
+                    ])
+                    ->query(fn (Builder $query, array $data): Builder => ! empty($data['value'])
+                        ? $query->whereYear('date', (int) $data['value'])
+                        : $query),
+
+                SelectFilter::make('is_national_holiday')
+                    ->label('Kategori')
+                    ->options([
+                        '1' => 'Hari Libur Nasional (Tanggal Merah)',
+                        '0' => 'Cuti Bersama / Instansi',
+                    ]),
+            ])
+            ->defaultSort('date', 'asc')
             ->recordActions([
                 EditAction::make(),
                 DeleteAction::make(),

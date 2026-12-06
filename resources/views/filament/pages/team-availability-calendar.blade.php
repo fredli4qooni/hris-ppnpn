@@ -5,10 +5,10 @@
         }
         .tac-card {
             background-color: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #d5e0ec;
             border-radius: 16px;
             padding: 16px;
-            box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
+            box-shadow: 0 4px 16px -4px rgba(11, 42, 74, 0.07), 0 1px 3px rgba(11, 42, 74, 0.04);
         }
         .tac-select {
             appearance: none;
@@ -48,9 +48,9 @@
         }
         .tac-table-wrapper {
             background-color: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #d5e0ec;
             border-radius: 16px;
-            box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
+            box-shadow: 0 4px 16px -4px rgba(11, 42, 74, 0.07), 0 1px 3px rgba(11, 42, 74, 0.04);
             overflow: hidden;
         }
         .tac-table-scroll {

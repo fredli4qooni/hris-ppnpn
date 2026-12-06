@@ -4,10 +4,10 @@
         .egd-container { font-family: inherit; }
         .egd-card {
             background-color: #ffffff;
-            border: 1px solid #e2e8f0;
+            border: 1px solid #d5e0ec;
             border-radius: 16px;
             padding: 18px;
-            box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
+            box-shadow: 0 4px 16px -4px rgba(11, 42, 74, 0.07), 0 1px 3px rgba(11, 42, 74, 0.04);
         }
         .egd-pulse {
             animation: egd-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
@@ -27,24 +27,24 @@
 
     <div class="egd-container space-y-6">
         <!-- Control Header & Period Selector -->
-        <div class="egd-card">
-            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-100 pb-4">
+        <div class="djpb-page-banner p-5">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                    <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
-                        <span class="w-3 h-3 rounded-full bg-[#0058A8]"></span>
+                    <h2 class="text-base font-extrabold text-white flex items-center gap-2">
+                        <span class="w-3 h-3 rounded-full bg-[#F8B810]"></span>
                         <span>Dasbor Tata Kelola Eksekutif & Analitik Pengawasan (PPK / Kasubbag Umum)</span>
                     </h2>
-                    <p class="text-xs text-gray-500 mt-0.5">
+                    <p class="text-xs text-blue-100/90 mt-1">
                         Pemantauan tren kehadiran agregat divisi, efisiensi anggaran belanja honor, sanksi aktif, & siklus kontrak (FR-703)
                     </p>
                 </div>
 
                 <!-- Period Selector -->
-                <div class="flex items-center gap-2.5">
+                <div class="flex flex-wrap items-center gap-2.5">
                     <div>
                         <select 
                             wire:model.live="selectedMonth" 
-                            class="text-xs font-semibold bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-gray-900 focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8]"
+                            class="text-xs font-semibold bg-white border border-white/30 rounded-xl px-3 py-2 text-gray-900 focus:ring-2 focus:ring-[#F8B810]"
                         >
                             @foreach(MonthlyPeriodClosing::MONTH_NAMES as $num => $name)
                                 <option value="{{ $num }}">{{ $name }}</option>
@@ -55,7 +55,7 @@
                     <div>
                         <select 
                             wire:model.live="selectedYear" 
-                            class="text-xs font-semibold bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-gray-900 focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8]"
+                            class="text-xs font-semibold bg-white border border-white/30 rounded-xl px-3 py-2 text-gray-900 focus:ring-2 focus:ring-[#F8B810]"
                         >
                             @for($y = 2024; $y <= 2027; $y++)
                                 <option value="{{ $y }}">{{ $y }}</option>
@@ -64,7 +64,7 @@
                     </div>
 
                     @if($budget['is_locked'])
-                        <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                        <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-rose-500 text-white border border-rose-300/60">
                             🔒 Terkunci (READ ONLY)
                         </span>
                     @else
