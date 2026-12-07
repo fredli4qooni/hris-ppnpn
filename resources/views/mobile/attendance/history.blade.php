@@ -4,6 +4,8 @@
             viewMode: 'calendar',
             showDetailModal: false,
             selectedItem: null,
+            showHolidayModal: false,
+            selectedHoliday: null,
             showKpiModal: false,
             kpiModalType: null,
             openDetail(item) {
@@ -13,6 +15,14 @@
             closeDetail() {
                 this.showDetailModal = false;
                 this.selectedItem = null;
+            },
+            openHoliday(item) {
+                this.selectedHoliday = item;
+                this.showHolidayModal = true;
+            },
+            closeHoliday() {
+                this.showHolidayModal = false;
+                this.selectedHoliday = null;
             },
             openKpiModal(type) {
                 this.kpiModalType = type;
@@ -130,7 +140,9 @@
                             'on_time' => 'bg-emerald-50/90 border-emerald-200 hover:border-emerald-400',
                             'tolerance' => 'bg-amber-50/90 border-amber-300 hover:border-amber-500',
                             'late' => 'bg-rose-50/90 border-rose-300 hover:border-rose-500',
-                            default => 'bg-white border-gray-100',
+                            'national_holiday' => 'bg-red-50/90 border-red-200 hover:border-red-400',
+                            'collective_leave' => 'bg-orange-50/90 border-orange-200 hover:border-orange-400',
+                            default => $cell['is_weekend'] ? 'bg-slate-50/80 border-gray-100' : 'bg-white border-gray-100',
                         };
                         $todayRing = $cell['is_today'] ? 'ring-2 ring-[#0058A8] border-[#0058A8]' : '';
                         $inColor = match($cell['state']) {
@@ -139,17 +151,39 @@
                             'late' => 'text-rose-600',
                             default => 'text-gray-300',
                         };
+                        $dayNumColor = match(true) {
+                            $cell['is_today'] => 'text-[#0058A8]',
+                            $cell['is_national_holiday'] => 'text-red-600',
+                            $cell['is_collective_leave'] => 'text-orange-700',
+                            $cell['is_weekend'] => 'text-rose-500',
+                            default => $cell['attendance'] ? 'text-gray-800' : 'text-gray-700',
+                        };
+                        $holidayPayload = $cell['holiday_name'] ? [
+                            'formatted_date' => $cell['formatted_date'],
+                            'name' => $cell['holiday_name'],
+                            'notes' => $cell['holiday_notes'],
+                            'is_national_holiday' => $cell['is_national_holiday'],
+                            'is_collective_leave' => $cell['is_collective_leave'],
+                        ] : null;
                     @endphp
 
                     @if($cell['attendance'])
                         <button 
                             type="button"
                             @click="openDetail({{ json_encode($cell['attendance']) }})"
-                            class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center transition cursor-pointer shadow-2xs"
+                            title="{{ $cell['holiday_name'] ? $cell['holiday_name'].' (Presensi Tercatat)' : $cell['formatted_date'] }}"
+                            class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center transition cursor-pointer shadow-2xs relative"
                         >
-                            <span class="text-xs font-extrabold leading-none {{ $cell['is_today'] ? 'text-[#0058A8]' : ($cell['is_weekend'] ? 'text-rose-600' : 'text-gray-800') }}">
-                                {{ $cell['day'] }}
-                            </span>
+                            <div class="flex items-center justify-center gap-0.5">
+                                <span class="text-xs font-extrabold leading-none {{ $dayNumColor }}">
+                                    {{ $cell['day'] }}
+                                </span>
+                                @if($cell['is_national_holiday'])
+                                    <span class="px-1 rounded bg-red-600 text-white text-[7px] font-extrabold leading-tight">LN</span>
+                                @elseif($cell['is_collective_leave'])
+                                    <span class="px-1 rounded bg-orange-500 text-white text-[7px] font-extrabold leading-tight">CB</span>
+                                @endif
+                            </div>
                             <div class="w-full space-y-0.5 leading-none mt-1">
                                 <div class="text-[9px] font-bold font-mono {{ $inColor }}">
                                     {{ $cell['check_in_short'] }}
@@ -159,9 +193,23 @@
                                 </div>
                             </div>
                         </button>
+                    @elseif($holidayPayload)
+                        <button
+                            type="button"
+                            @click="openHoliday({{ json_encode($holidayPayload) }})"
+                            title="{{ $cell['formatted_date'] }} — {{ $cell['holiday_name'] }}"
+                            class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center transition cursor-pointer shadow-2xs"
+                        >
+                            <span class="text-xs font-extrabold leading-none {{ $dayNumColor }}">
+                                {{ $cell['day'] }}
+                            </span>
+                            <span class="px-1.5 py-0.5 rounded text-[8px] font-extrabold leading-none mb-1 {{ $cell['is_national_holiday'] ? 'bg-red-600 text-white' : 'bg-orange-500 text-white' }}">
+                                {{ $cell['is_national_holiday'] ? 'LN' : 'CB' }}
+                            </span>
+                        </button>
                     @else
                         <div class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center">
-                            <span class="text-xs font-bold leading-none {{ $cell['is_today'] ? 'text-[#0058A8]' : ($cell['is_weekend'] ? 'text-rose-500' : 'text-gray-700') }}">
+                            <span class="text-xs font-bold leading-none {{ $dayNumColor }}">
                                 {{ $cell['day'] }}
                             </span>
                             <span class="text-[10px] text-gray-300 font-medium leading-none mb-1.5">-</span>
@@ -172,12 +220,80 @@
 
             <!-- Compact Calendar Legend & Hint -->
             <div class="pt-2 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-[10px] text-gray-500">
-                <div class="flex items-center gap-2.5">
+                <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Tepat</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Toleransi</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>TL/PSW</span>
+                    <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-red-600 text-white text-[8px] font-extrabold leading-tight">LN</span>Libur Nasional</span>
+                    <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-orange-500 text-white text-[8px] font-extrabold leading-tight">CB</span>Cuti Bersama</span>
                 </div>
-                <span class="text-[10px] text-[#0058A8] font-medium">Ketuk tanggal untuk swafoto</span>
+                <span class="text-[10px] text-[#0058A8] font-medium">Ketuk tanggal untuk detail</span>
+            </div>
+
+            <!-- Holiday & Collective Leave Summary Strip for Selected Month -->
+            <div class="pt-2.5 border-t border-gray-100 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                    <span class="text-[10px] font-bold text-gray-600 uppercase tracking-wider">
+                        Hari Libur &amp; Cuti Bersama ({{ $monthName }} {{ $selectedYear }})
+                    </span>
+                    <div class="flex flex-wrap items-center gap-1 text-[9px] font-bold">
+                        <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                            {{ $calendarSummary['workdays_count'] }} Hari Kerja
+                        </span>
+                        @if($calendarSummary['national_holidays_count'] > 0)
+                            <span class="px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200">
+                                {{ $calendarSummary['national_holidays_count'] }} LN
+                            </span>
+                        @endif
+                        @if($calendarSummary['collective_leave_count'] > 0)
+                            <span class="px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200">
+                                {{ $calendarSummary['collective_leave_count'] }} CB
+                            </span>
+                        @endif
+                    </div>
+                </div>
+
+                @if(! empty($monthHolidays))
+                    <div class="space-y-1.5">
+                        @foreach($monthHolidays as $holiday)
+                            @php
+                                $holidayItemPayload = [
+                                    'formatted_date' => sprintf('%s, %02d %s %d', $holiday['day_name'], $holiday['day'], $monthName, $selectedYear),
+                                    'name' => $holiday['name'],
+                                    'notes' => $holiday['notes'],
+                                    'is_national_holiday' => $holiday['is_national_holiday'],
+                                    'is_collective_leave' => ! $holiday['is_national_holiday'],
+                                ];
+                            @endphp
+                            <button
+                                type="button"
+                                @click="openHoliday({{ json_encode($holidayItemPayload) }})"
+                                class="w-full text-left flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition cursor-pointer {{ $holiday['is_national_holiday'] ? 'bg-red-50/70 border-red-100 hover:border-red-300' : 'bg-orange-50/70 border-orange-100 hover:border-orange-300' }}"
+                            >
+                                <div class="flex items-center gap-2 min-w-0">
+                                    <span class="shrink-0 w-7 h-7 rounded-lg flex flex-col items-center justify-center leading-none font-extrabold text-[11px] {{ $holiday['is_national_holiday'] ? 'bg-red-600 text-white' : 'bg-orange-500 text-white' }}">
+                                        {{ $holiday['day'] }}
+                                    </span>
+                                    <div class="min-w-0">
+                                        <p class="text-[11px] font-bold text-gray-900 leading-snug truncate">
+                                            {{ $holiday['name'] }}
+                                        </p>
+                                        <p class="text-[10px] text-gray-500 leading-tight">
+                                            {{ $holiday['day_name'] }}, {{ str_pad((string) $holiday['day'], 2, '0', STR_PAD_LEFT) }} {{ $monthName }} {{ $selectedYear }}
+                                        </p>
+                                    </div>
+                                </div>
+                                <span class="shrink-0 px-2 py-0.5 rounded-full text-[9px] font-extrabold {{ $holiday['is_national_holiday'] ? 'bg-red-100 text-red-700' : 'bg-orange-100 text-orange-800' }}">
+                                    {{ $holiday['is_national_holiday'] ? 'Libur Nasional' : 'Cuti Bersama' }}
+                                </span>
+                            </button>
+                        @endforeach
+                    </div>
+                @else
+                    <p class="text-[11px] text-gray-400 italic">
+                        Tidak ada hari libur nasional atau cuti bersama pada {{ $monthName }} {{ $selectedYear }}.
+                    </p>
+                @endif
             </div>
         </div>
 
@@ -348,6 +464,11 @@
                                     <span class="text-xs font-bold text-gray-900">{{ $att->formatted_date }}</span>
                                 </div>
                                 <div class="flex items-center gap-1">
+                                    @if($att->is_national_holiday)
+                                        <span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-red-600 text-white" title="{{ $att->holiday_name }}">LN</span>
+                                    @elseif($att->is_collective_leave)
+                                        <span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-orange-500 text-white" title="{{ $att->holiday_name }}">CB</span>
+                                    @endif
                                     <span class="text-[10px] font-bold px-2 py-0.5 rounded-md border {{ $inStatusBadgeClass }}">
                                         {{ $inStatusLabel }}
                                     </span>
@@ -482,6 +603,23 @@
                     </button>
                 </div>
 
+                <!-- Holiday Notice Banner inside Attendance Detail Modal (if worked on a holiday) -->
+                <div
+                    x-show="selectedItem?.holiday_name"
+                    class="p-2.5 rounded-xl border text-xs flex items-start gap-2"
+                    :class="selectedItem?.is_national_holiday ? 'bg-red-50 border-red-200 text-red-900' : 'bg-orange-50 border-orange-200 text-orange-900'"
+                >
+                    <span
+                        class="px-1.5 py-0.5 rounded text-[9px] font-extrabold text-white shrink-0 mt-0.5"
+                        :class="selectedItem?.is_national_holiday ? 'bg-red-600' : 'bg-orange-500'"
+                        x-text="selectedItem?.is_national_holiday ? 'LN' : 'CB'"
+                    ></span>
+                    <div>
+                        <span class="font-bold block text-[11px]" x-text="selectedItem?.holiday_name"></span>
+                        <span class="text-[10px] opacity-80" x-text="selectedItem?.is_national_holiday ? 'Hari Libur Nasional' : 'Cuti Bersama'"></span>
+                    </div>
+                </div>
+
                 <!-- Photos Comparison -->
                 <div class="grid grid-cols-2 gap-3">
                     <div class="space-y-1.5 text-center">
@@ -564,6 +702,57 @@
                     class="w-full py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold rounded-xl transition cursor-pointer"
                 >
                     Tutup Rincian
+                </button>
+            </div>
+        </div>
+
+        <!-- Holiday Detail Modal Dialog (Alpine.js) -->
+        <div
+            x-show="showHolidayModal"
+            x-cloak
+            class="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+            @keydown.escape.window="closeHoliday()"
+        >
+            <div
+                class="bg-white rounded-3xl max-w-xs w-full p-5 space-y-4 shadow-2xl border border-gray-100 transform transition-all"
+                @click.away="closeHoliday()"
+            >
+                <div class="flex items-start justify-between gap-2 border-b border-gray-100 pb-3">
+                    <div>
+                        <span
+                            class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider"
+                            :class="selectedHoliday?.is_national_holiday ? 'bg-red-100 text-red-700' : 'bg-orange-100 text-orange-800'"
+                            x-text="selectedHoliday?.is_national_holiday ? 'Hari Libur Nasional' : 'Cuti Bersama'"
+                        ></span>
+                        <h4 class="font-bold text-gray-900 text-sm mt-1.5" x-text="selectedHoliday?.formatted_date"></h4>
+                    </div>
+                    <button
+                        type="button"
+                        @click="closeHoliday()"
+                        class="w-7 h-7 rounded-full bg-gray-100 text-gray-500 hover:bg-gray-200 flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                    </button>
+                </div>
+
+                <div
+                    class="rounded-2xl p-3.5 border space-y-1.5"
+                    :class="selectedHoliday?.is_national_holiday ? 'bg-red-50/70 border-red-200 text-red-950' : 'bg-orange-50/70 border-orange-200 text-orange-950'"
+                >
+                    <p class="font-extrabold text-sm leading-snug" x-text="selectedHoliday?.name"></p>
+                    <p class="text-[11px] opacity-80" x-show="selectedHoliday?.notes" x-text="selectedHoliday?.notes"></p>
+                </div>
+
+                <p class="text-[11px] text-gray-500 leading-relaxed">
+                    Hari libur resmi sesuai kalender nasional Indonesia. Presensi reguler tidak diwajibkan kecuali terdapat jadwal piket atau penugasan lembur.
+                </p>
+
+                <button
+                    type="button"
+                    @click="closeHoliday()"
+                    class="w-full py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                    Tutup
                 </button>
             </div>
         </div>

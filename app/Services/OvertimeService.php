@@ -180,7 +180,8 @@ class OvertimeService
         string $startTime,
         string $endTime,
         string $description,
-        bool $submitImmediately = true
+        bool $submitImmediately = true,
+        ?string $attachmentPdfPath = null
     ): array {
         if (! $proposer->hasRole('admin') && ! $proposer->hasRole('supervisor') && ! $proposer->hasRole('atasan')) {
             throw new AuthorizationException('Hanya Supervisor, Admin, atau Atasan yang berwenang menerbitkan SPTPL dari bukti presensi.');
@@ -196,6 +197,22 @@ class OvertimeService
         $attDate = Carbon::parse($attendance->date, 'Asia/Jakarta')->startOfDay();
         $letterDate = Carbon::now('Asia/Jakarta')->startOfDay();
 
+        // Allow converting an existing single-employee WITHOUT_LETTER entry on the same date into an official SPTPL
+        $supersededWithoutLetter = OvertimeRequest::query()
+            ->with('items')
+            ->where('request_type', OvertimeRequest::TYPE_WITHOUT_LETTER)
+            ->whereIn('status', [
+                OvertimeRequest::STATUS_DRAFT,
+                OvertimeRequest::STATUS_SUBMITTED,
+                OvertimeRequest::STATUS_RETURNED,
+                OvertimeRequest::STATUS_APPROVED,
+            ])
+            ->whereDate('start_date', $attDate->toDateString())
+            ->whereDate('end_date', $attDate->toDateString())
+            ->whereHas('items', fn ($q) => $q->where('employee_id', $attendance->employee_id))
+            ->get()
+            ->first(fn (OvertimeRequest $req): bool => $req->items->count() === 1);
+
         $normalizedItems = $this->validateDatesAndItems(
             OvertimeRequest::TYPE_WITH_LETTER,
             $attDate,
@@ -208,7 +225,7 @@ class OvertimeService
                     'description' => trim($description),
                 ],
             ],
-            null,
+            $supersededWithoutLetter?->id,
             true
         );
 
@@ -217,8 +234,30 @@ class OvertimeService
             ->where('period_month', $attDate->month)
             ->first();
 
-        $request = DB::transaction(function () use ($proposer, $settings, $attendance, $attDate, $letterDate, $normalizedItems, $masterOrder): OvertimeRequest {
+        $request = DB::transaction(function () use (
+            $proposer,
+            $settings,
+            $attendance,
+            $attDate,
+            $letterDate,
+            $normalizedItems,
+            $masterOrder,
+            $attachmentPdfPath,
+            $supersededWithoutLetter
+        ): OvertimeRequest {
             $draftCode = sprintf('DRF-SPTPL-%s-%s', now('Asia/Jakarta')->format('YmdHis'), strtoupper(substr(bin2hex(random_bytes(3)), 0, 5)));
+
+            $summary = [
+                'source' => 'attendance_conversion',
+                'attendance_id' => $attendance->id,
+                'attendance_date' => $attDate->toDateString(),
+                'check_in' => $attendance->check_in_at?->timezone('Asia/Jakarta')->format('H:i'),
+                'check_out' => $attendance->check_out_at?->timezone('Asia/Jakarta')->format('H:i'),
+            ];
+
+            if ($attachmentPdfPath) {
+                $summary['has_uploaded_letter'] = true;
+            }
 
             $created = OvertimeRequest::create([
                 'request_type' => OvertimeRequest::TYPE_WITH_LETTER,
@@ -232,13 +271,9 @@ class OvertimeService
                 'signer_name' => $settings->signer_name,
                 'signer_title' => $settings->signer_title,
                 'signer_nip' => $settings->signer_nip,
-                'imported_pdf_summary' => [
-                    'source' => 'attendance_conversion',
-                    'attendance_id' => $attendance->id,
-                    'attendance_date' => $attDate->toDateString(),
-                    'check_in' => $attendance->check_in_at?->timezone('Asia/Jakarta')->format('H:i'),
-                    'check_out' => $attendance->check_out_at?->timezone('Asia/Jakarta')->format('H:i'),
-                ],
+                'attachment_pdf_path' => $attachmentPdfPath,
+                'imported_pdf_summary' => $summary,
+                'replaces_overtime_request_id' => $supersededWithoutLetter?->id,
                 'status' => OvertimeRequest::STATUS_DRAFT,
                 'proposer_id' => $proposer->id,
             ]);
@@ -247,12 +282,22 @@ class OvertimeService
                 $created->items()->create($item);
             }
 
+            if ($supersededWithoutLetter) {
+                $supersededWithoutLetter->update([
+                    'status' => OvertimeRequest::STATUS_CANCELLED,
+                    'cancelled_at' => Carbon::now('Asia/Jakarta'),
+                    'cancellation_reason' => "Ditingkatkan menjadi SPTPL resmi ({$created->getDisplayCode()}) oleh {$proposer->name}.",
+                ]);
+            }
+
             $this->logAudit($proposer, 'OVERTIME_SPTPL_CREATED_FROM_ATTENDANCE', $created, null, [
                 'attendance_id' => $attendance->id,
                 'employee_id' => $attendance->employee_id,
                 'date' => $attDate->toDateString(),
                 'start_time' => $normalizedItems[0]['start_time'],
                 'end_time' => $normalizedItems[0]['end_time'],
+                'attachment_pdf_path' => $attachmentPdfPath,
+                'replaces_overtime_request_id' => $supersededWithoutLetter?->id,
             ]);
 
             return $created->load('items.employee');
@@ -857,6 +902,7 @@ class OvertimeService
                     'hours_without_letter' => 0.0,
                     'total_hours' => 0.0,
                     'status' => 'NONE',
+                    'is_admin_performance_letter' => false,
                     'letters' => [],
                     'descriptions' => [],
                     'approved_sptpl_id' => null,
@@ -864,6 +910,7 @@ class OvertimeService
                     'has_attendance' => false,
                     'attendance_id' => null,
                     'attendance_status' => null,
+                    'attendance_state' => null,
                     'attendance_late_minutes' => 0,
                     'attendance_is_fallback' => false,
                     'attendance_check_in' => null,
@@ -903,6 +950,10 @@ class OvertimeService
                         if ($req->request_type === OvertimeRequest::TYPE_WITH_LETTER) {
                             $days[$dayNum]['hours_with_letter'] = round($days[$dayNum]['hours_with_letter'] + $hours, 2);
                             $days[$dayNum]['approved_sptpl_id'] = $req->id;
+                            $summary = is_array($req->imported_pdf_summary) ? $req->imported_pdf_summary : [];
+                            if (($summary['source'] ?? null) === 'attendance_conversion') {
+                                $days[$dayNum]['is_admin_performance_letter'] = true;
+                            }
                             if ($req->letter_number) {
                                 $days[$dayNum]['letters'][] = $req->letter_number;
                             }
@@ -943,6 +994,9 @@ class OvertimeService
                 $days[$dayNum]['has_attendance'] = true;
                 $days[$dayNum]['attendance_id'] = $att->id;
                 $days[$dayNum]['attendance_status'] = $att->getStatusLabel();
+                $days[$dayNum]['attendance_state'] = ($att->isLateTl() || $att->isPsw())
+                    ? 'late'
+                    : ($att->isTolerance() ? 'tolerance' : 'on_time');
                 $days[$dayNum]['attendance_late_minutes'] = (int) $att->late_minutes;
                 $days[$dayNum]['attendance_is_fallback'] = (bool) $att->is_fallback;
                 $days[$dayNum]['attendance_notes'] = $att->notes;
@@ -1008,7 +1062,9 @@ class OvertimeService
                 $cell['letters'] = array_values(array_unique($cell['letters']));
                 $cell['total_hours'] = round($cell['hours_with_letter'] + $cell['hours_without_letter'], 2);
 
-                if ($cell['hours_with_letter'] > 0 && $cell['hours_without_letter'] > 0) {
+                if ($cell['hours_with_letter'] > 0 && $cell['is_admin_performance_letter']) {
+                    $cell['status'] = 'ADMIN_ISSUED';
+                } elseif ($cell['hours_with_letter'] > 0 && $cell['hours_without_letter'] > 0) {
                     $cell['status'] = 'PARTIAL';
                 } elseif ($cell['hours_with_letter'] > 0) {
                     $cell['status'] = 'WITH_LETTER';
@@ -1059,7 +1115,7 @@ class OvertimeService
                 'employee_code' => $emp->employee_code,
                 'name' => $emp->full_name,
                 'photo_url' => $empPhotoUrl,
-                'position_name' => $emp->position?->name ?? 'PPNPN',
+                'position_name' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
                 'hours_with_letter' => $empWithLetter,
                 'hours_without_letter' => $empWithoutLetter,
                 'total_hours' => $empTotal,
@@ -1077,7 +1133,7 @@ class OvertimeService
                     'employee_id' => $emp->id,
                     'name' => $emp->full_name,
                     'photo_url' => $empPhotoUrl,
-                    'position_name' => $emp->position?->name ?? 'PPNPN',
+                    'position_name' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
                     'status' => $cell['status'],
                     'hours_with_letter' => $cell['hours_with_letter'],
                     'hours_without_letter' => $cell['hours_without_letter'],

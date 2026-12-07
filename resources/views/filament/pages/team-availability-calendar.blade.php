@@ -119,9 +119,9 @@
         }
         /* Day Columns */
         .tac-col-day-th {
-            min-width: 36px;
-            width: 36px;
-            max-width: 42px;
+            min-width: 52px;
+            width: 52px;
+            max-width: 58px;
             text-align: center;
             padding: 6px 2px;
             border-right: 1px solid #f1f5f9;
@@ -131,6 +131,14 @@
         .tac-col-day-th.is-weekend {
             background-color: #f1f5f9;
             color: #94a3b8;
+        }
+        .tac-col-day-th.is-national-holiday {
+            background-color: #fee2e2;
+            color: #b91c1c;
+        }
+        .tac-col-day-th.is-collective-leave {
+            background-color: #ffedd5;
+            color: #c2410c;
         }
         .tac-day-name {
             font-size: 9px;
@@ -147,18 +155,46 @@
             line-height: 1;
         }
         .tac-col-day-td {
-            min-width: 36px;
-            width: 36px;
-            max-width: 42px;
-            height: 44px;
+            min-width: 52px;
+            width: 52px;
+            max-width: 58px;
+            height: 46px;
             text-align: center;
             vertical-align: middle;
             border-right: 1px solid #f1f5f9;
             border-bottom: 1px solid #f1f5f9;
-            padding: 4px 2px;
+            padding: 3px 2px;
         }
         .tac-col-day-td.is-weekend {
             background-color: #f8fafc;
+        }
+        .tac-col-day-td.is-national-holiday {
+            background-color: #fef2f2;
+        }
+        .tac-col-day-td.is-collective-leave {
+            background-color: #fff7ed;
+        }
+        .tac-pill-ln {
+            display: inline-block;
+            padding: 1px 4px;
+            border-radius: 4px;
+            font-size: 7px;
+            font-weight: 800;
+            background-color: #dc2626;
+            color: #ffffff;
+            line-height: 1.2;
+            margin-top: 2px;
+        }
+        .tac-pill-cb {
+            display: inline-block;
+            padding: 1px 4px;
+            border-radius: 4px;
+            font-size: 7px;
+            font-weight: 800;
+            background-color: #f97316;
+            color: #ffffff;
+            line-height: 1.2;
+            margin-top: 2px;
         }
         /* Status Badges */
         .tac-badge-leave {
@@ -187,6 +223,57 @@
             border: 1px solid #fde68a;
             white-space: nowrap;
         }
+        .tac-att-btn {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            min-height: 36px;
+            padding: 2px 3px;
+            border-radius: 8px;
+            border: 1px solid #a7f3d0;
+            background-color: #ecfdf5;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            line-height: 1.15;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+        .tac-att-btn:hover {
+            border-color: #10b981;
+            box-shadow: 0 1px 3px rgba(16, 185, 129, 0.2);
+        }
+        .tac-att-btn.is-tolerance {
+            border-color: #fcd34d;
+            background-color: #fffbeb;
+        }
+        .tac-att-btn.is-tolerance:hover {
+            border-color: #f59e0b;
+        }
+        .tac-att-btn.is-late {
+            border-color: #fda4af;
+            background-color: #fff1f2;
+        }
+        .tac-att-btn.is-late:hover {
+            border-color: #f43f5e;
+        }
+        .tac-att-in {
+            font-size: 9.5px;
+            font-weight: 800;
+            color: #047857;
+        }
+        .tac-att-btn.is-tolerance .tac-att-in {
+            color: #b45309;
+        }
+        .tac-att-btn.is-late .tac-att-in {
+            color: #be123c;
+        }
+        .tac-att-out {
+            font-size: 8.5px;
+            font-weight: 600;
+            color: #64748b;
+            margin-top: 1px;
+        }
         .tac-dot-present {
             display: inline-block;
             width: 10px;
@@ -210,7 +297,19 @@
         }
     </style>
 
-    <div class="tac-container space-y-5">
+    <div
+        class="tac-container space-y-5"
+        x-data="{
+            attendanceModal: null,
+            openAttendance(item) {
+                this.attendanceModal = item;
+            },
+            closeAttendance() {
+                this.attendanceModal = null;
+            }
+        }"
+        @keydown.escape.window="closeAttendance()"
+    >
 
         <!-- Top Filter & Control Card -->
         <div class="tac-card flex flex-wrap items-center justify-between gap-4">
@@ -313,9 +412,19 @@
                                 Sisa Cuti
                             </th>
                             @foreach($calendarData['days'] as $day)
-                                <th class="tac-col-day-th {{ $day['isWeekend'] ? 'is-weekend' : '' }}">
-                                    <div class="tac-day-name {{ $day['isWeekend'] ? 'text-gray-400' : 'text-gray-600' }}">{{ $day['dayName'] }}</div>
-                                    <div class="tac-day-num {{ $day['isWeekend'] ? 'text-rose-500' : 'text-gray-900' }}">{{ $day['day'] }}</div>
+                                @php
+                                    $thHolidayClass = $day['isNationalHoliday']
+                                        ? 'is-national-holiday'
+                                        : ($day['isCollectiveLeave'] ? 'is-collective-leave' : ($day['isWeekend'] ? 'is-weekend' : ''));
+                                @endphp
+                                <th class="tac-col-day-th {{ $thHolidayClass }}" title="{{ $day['holidayName'] ? $day['date'].' — '.$day['holidayName'] : $day['date'] }}">
+                                    <div class="tac-day-name {{ $day['isNationalHoliday'] ? 'text-red-700' : ($day['isCollectiveLeave'] ? 'text-orange-700' : ($day['isWeekend'] ? 'text-gray-400' : 'text-gray-600')) }}">{{ $day['dayName'] }}</div>
+                                    <div class="tac-day-num {{ $day['isNationalHoliday'] ? 'text-red-700' : ($day['isCollectiveLeave'] ? 'text-orange-700' : ($day['isWeekend'] ? 'text-rose-500' : 'text-gray-900')) }}">{{ $day['day'] }}</div>
+                                    @if($day['isNationalHoliday'])
+                                        <span class="tac-pill-ln">LN</span>
+                                    @elseif($day['isCollectiveLeave'])
+                                        <span class="tac-pill-cb">CB</span>
+                                    @endif
                                 </th>
                             @endforeach
                         </tr>
@@ -337,10 +446,17 @@
                                 @foreach($calendarData['days'] as $day)
                                     @php
                                         $dState = $row['days'][$day['date']];
+                                        $tdHolidayClass = $day['isNationalHoliday']
+                                            ? 'is-national-holiday'
+                                            : ($day['isCollectiveLeave'] ? 'is-collective-leave' : ($day['isWeekend'] ? 'is-weekend' : ''));
                                     @endphp
-                                    <td class="tac-col-day-td {{ $day['isWeekend'] ? 'is-weekend' : '' }}">
+                                    <td class="tac-col-day-td {{ $tdHolidayClass }}">
                                         @if($dState['status'] === 'WEEKEND')
                                             <span class="text-gray-300 text-xs font-bold">&ndash;</span>
+                                        @elseif($dState['status'] === 'NATIONAL_HOLIDAY')
+                                            <span class="tac-pill-ln" title="Libur Nasional: {{ $dState['label'] }}">LN</span>
+                                        @elseif($dState['status'] === 'COLLECTIVE_LEAVE')
+                                            <span class="tac-pill-cb" title="Cuti Bersama: {{ $dState['label'] }}">CB</span>
                                         @elseif($dState['status'] === 'LEAVE_APPROVED')
                                             <span class="tac-badge-leave" title="Cuti/Izin Disetujui: {{ $dState['label'] }}">
                                                 {{ $dState['label'] }}
@@ -350,7 +466,26 @@
                                                 ⏳ {{ $dState['label'] }}
                                             </span>
                                         @elseif($dState['status'] === 'PRESENT')
-                                            <span class="tac-dot-present" title="Hadir Bertugas"></span>
+                                            @if(! empty($dState['check_in_short']))
+                                                @php
+                                                    $attStateClass = match($dState['attendance_state'] ?? 'on_time') {
+                                                        'tolerance' => 'is-tolerance',
+                                                        'late' => 'is-late',
+                                                        default => '',
+                                                    };
+                                                @endphp
+                                                <button
+                                                    type="button"
+                                                    class="tac-att-btn {{ $attStateClass }}"
+                                                    title="Masuk: {{ $dState['check_in_short'] }} • Pulang: {{ $dState['check_out_short'] ?? '--:--' }} (Klik untuk detail &amp; swafoto)"
+                                                    @click="openAttendance({{ json_encode($dState['attendance']) }})"
+                                                >
+                                                    <span class="tac-att-in">{{ $dState['check_in_short'] }}</span>
+                                                    <span class="tac-att-out">{{ $dState['check_out_short'] ?? '--:--' }}</span>
+                                                </button>
+                                            @else
+                                                <span class="tac-dot-present" title="Hadir Bertugas"></span>
+                                            @endif
                                         @else
                                             <span class="tac-dot-scheduled" title="Jadwal Reguler"></span>
                                         @endif
@@ -374,7 +509,15 @@
             <span class="font-bold text-gray-900">Keterangan Status:</span>
             <div class="flex items-center gap-1.5">
                 <span class="tac-dot-present"></span>
-                <span class="font-medium">Hadir Bertugas</span>
+                <span class="font-medium">Tepat Waktu (IN/OUT)</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span>
+                <span class="font-medium">Toleransi (IN/OUT)</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>
+                <span class="font-medium">TL / PSW (IN/OUT)</span>
             </div>
             <div class="flex items-center gap-1.5">
                 <span class="tac-badge-leave">Cuti / Izin</span>
@@ -391,6 +534,136 @@
             <div class="flex items-center gap-1.5">
                 <span class="text-gray-400 font-bold">&ndash;</span>
                 <span>Hari Libur Akhir Pekan</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <span class="tac-pill-ln" style="margin-top:0;">LN</span>
+                <span>Hari Libur Nasional</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <span class="tac-pill-cb" style="margin-top:0;">CB</span>
+                <span>Cuti Bersama</span>
+            </div>
+        </div>
+
+        @if(! empty($calendarData['month_holidays']))
+            <div class="tac-card space-y-2">
+                <div class="text-xs font-bold text-gray-900">
+                    Daftar Hari Libur Nasional &amp; Cuti Bersama ({{ $calendarData['month_name'] }})
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    @foreach($calendarData['month_holidays'] as $holiday)
+                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold border {{ $holiday['is_national_holiday'] ? 'bg-red-50 text-red-800 border-red-200' : 'bg-orange-50 text-orange-800 border-orange-200' }}">
+                            <span class="{{ $holiday['is_national_holiday'] ? 'tac-pill-ln' : 'tac-pill-cb' }}" style="margin-top:0;">
+                                {{ $holiday['is_national_holiday'] ? 'LN' : 'CB' }}
+                            </span>
+                            <span>{{ $holiday['day_name'] }}, {{ $holiday['day'] }} &mdash; {{ $holiday['name'] }}</span>
+                        </span>
+                    @endforeach
+                </div>
+            </div>
+        @endif
+
+        <!-- Interactive Attendance Check-In/Out Detail & Selfie Modal -->
+        <div
+            x-show="attendanceModal !== null"
+            x-cloak
+            class="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+            <div
+                class="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-slate-200"
+                @click.away="closeAttendance()"
+            >
+                <div class="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                        <h4 class="font-bold text-slate-900 text-sm" x-text="attendanceModal?.employee_name"></h4>
+                        <p class="text-xs text-slate-500 mt-0.5">
+                            <span x-text="attendanceModal?.position"></span> &bull; <span x-text="attendanceModal?.formatted_date"></span>
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        @click="closeAttendance()"
+                        class="w-7 h-7 rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                    >
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                    </button>
+                </div>
+
+                <div
+                    x-show="attendanceModal?.holiday_name"
+                    class="p-2.5 rounded-xl border text-xs flex items-center gap-2"
+                    :class="attendanceModal?.is_national_holiday ? 'bg-red-50 border-red-200 text-red-900' : 'bg-orange-50 border-orange-200 text-orange-900'"
+                >
+                    <span
+                        class="px-1.5 py-0.5 rounded text-[9px] font-extrabold text-white shrink-0"
+                        :class="attendanceModal?.is_national_holiday ? 'bg-red-600' : 'bg-orange-500'"
+                        x-text="attendanceModal?.is_national_holiday ? 'LN' : 'CB'"
+                    ></span>
+                    <span class="font-bold" x-text="attendanceModal?.holiday_name"></span>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div class="space-y-1.5 text-center">
+                        <span class="text-[10px] font-bold text-slate-500 uppercase block">Swafoto Masuk</span>
+                        <template x-if="attendanceModal?.check_in_photo_url">
+                            <img :src="attendanceModal?.check_in_photo_url" alt="Swafoto Masuk" class="w-full h-36 object-cover rounded-xl border border-slate-200">
+                        </template>
+                        <template x-if="!attendanceModal?.check_in_photo_url">
+                            <div class="w-full h-36 bg-slate-100 rounded-xl flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-200">
+                                Tidak Tersedia
+                            </div>
+                        </template>
+                        <span class="text-xs font-mono font-bold text-emerald-700 block" x-text="attendanceModal?.check_in_full"></span>
+                    </div>
+
+                    <div class="space-y-1.5 text-center">
+                        <span class="text-[10px] font-bold text-slate-500 uppercase block">Swafoto Pulang</span>
+                        <template x-if="attendanceModal?.check_out_photo_url">
+                            <img :src="attendanceModal?.check_out_photo_url" alt="Swafoto Pulang" class="w-full h-36 object-cover rounded-xl border border-slate-200">
+                        </template>
+                        <template x-if="!attendanceModal?.check_out_photo_url">
+                            <div class="w-full h-36 bg-slate-100 rounded-xl flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-200">
+                                Belum Pulang
+                            </div>
+                        </template>
+                        <span class="text-xs font-mono font-bold text-slate-700 block" x-text="attendanceModal?.check_out_full"></span>
+                    </div>
+                </div>
+
+                <div class="bg-slate-50 rounded-xl p-3 text-xs space-y-1.5 border border-slate-100">
+                    <div class="flex items-center justify-between">
+                        <span class="text-slate-500">Status Presensi</span>
+                        <span class="font-bold text-slate-900" x-text="attendanceModal?.status_label"></span>
+                    </div>
+                    <div class="flex items-center justify-between" x-show="attendanceModal?.late_minutes > 0">
+                        <span class="text-slate-500">Keterlambatan</span>
+                        <span class="font-bold text-rose-600" x-text="attendanceModal?.late_minutes + ' Menit'"></span>
+                    </div>
+                    <div class="flex items-center justify-between" x-show="attendanceModal?.early_leave_minutes > 0">
+                        <span class="text-slate-500">Pulang Lebih Awal (PSW)</span>
+                        <span class="font-bold text-rose-600" x-text="attendanceModal?.early_leave_minutes + ' Menit'"></span>
+                    </div>
+                    <div class="flex items-center justify-between" x-show="attendanceModal?.check_in_distance !== null">
+                        <span class="text-slate-500">Jarak GPS Masuk</span>
+                        <span class="font-bold text-slate-900" x-text="attendanceModal?.check_in_distance + ' meter'"></span>
+                    </div>
+                    <div class="flex items-center justify-between" x-show="attendanceModal?.check_out_distance !== null">
+                        <span class="text-slate-500">Jarak GPS Pulang</span>
+                        <span class="font-bold text-slate-900" x-text="attendanceModal?.check_out_distance + ' meter'"></span>
+                    </div>
+                    <div class="pt-1.5 border-t border-slate-200 text-slate-600" x-show="attendanceModal?.notes">
+                        <span class="font-semibold text-slate-800">Catatan:</span>
+                        <span x-text="attendanceModal?.notes"></span>
+                    </div>
+                </div>
+
+                <button
+                    type="button"
+                    @click="closeAttendance()"
+                    class="w-full py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                    Tutup
+                </button>
             </div>
         </div>
 

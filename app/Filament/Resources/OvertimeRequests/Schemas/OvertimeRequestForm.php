@@ -76,14 +76,18 @@ class OvertimeRequestForm
                         ]),
 
                         FileUpload::make('attachment_pdf_path')
-                            ->label('Impor / Lampirkan PDF Surat Tugas (Opsional: Tanggal, Waktu & Keterangan Otomatis Terbaca)')
+                            ->label('Unggah / Lampirkan Surat Tugas (PDF, JPG, PNG • PDF Otomatis Terbaca)')
                             ->disk('public')
                             ->directory('overtime/attachments')
-                            ->acceptedFileTypes(['application/pdf'])
+                            ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png'])
                             ->maxSize(5120)
                             ->live()
                             ->afterStateUpdated(function (mixed $state, Get $get, Set $set): void {
                                 if (! is_string($state) || ! Storage::disk('public')->exists($state)) {
+                                    return;
+                                }
+
+                                if (! str_ends_with(strtolower($state), '.pdf')) {
                                     return;
                                 }
 

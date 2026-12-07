@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Employees\Schemas;
 
+use App\Models\Position;
 use App\Models\User;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
@@ -65,10 +66,12 @@ class EmployeeForm
                         Grid::make(2)->schema([
                             Select::make('position_id')
                                 ->label('Posisi Tugas / Jabatan')
-                                ->relationship('position', 'name')
+                                ->options(fn (): array => Position::employeeMasterOptions())
+                                ->formatStateUsing(fn (?int $state): ?int => Position::canonicalEmployeePositionId($state))
+                                ->dehydrateStateUsing(fn (?int $state): ?int => Position::canonicalEmployeePositionId($state))
                                 ->required()
-                                ->preload()
                                 ->searchable()
+                                ->helperText('Khusus Satpam bersifat rolling shift: pemilihan Shift Pagi (07:00–19:00) atau Shift Malam (19:00–07:00) dilakukan langsung saat presensi masuk.')
                                 ->columnSpanFull(),
 
                             Select::make('supervisor_id')

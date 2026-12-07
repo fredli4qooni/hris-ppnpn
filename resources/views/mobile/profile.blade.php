@@ -81,7 +81,7 @@
 
                 <div class="mt-2.5 flex items-center justify-center gap-2">
                     <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-[#0058A8] border border-blue-200">
-                        {{ $employee?->position?->name ?? 'PPNPN' }}
+                        {{ $employee?->position?->getMasterDisplayName() ?? 'PPNPN' }}
                     </span>
                     <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                         ● Aktif
@@ -268,23 +268,29 @@
                 </div>
                 <div class="py-2 flex justify-between items-center">
                     <span class="text-gray-500">Posisi Tugas Utama</span>
-                    <span class="font-semibold text-[#0058A8]">{{ $employee?->position?->name ?? 'Pramubhakti' }}</span>
+                    <span class="font-semibold text-[#0058A8]">{{ $employee?->position?->getMasterDisplayName() ?? 'Pramubhakti' }}</span>
                 </div>
                 <div class="py-2 flex justify-between items-center">
                     <span class="text-gray-500">Jam Kerja Standar</span>
-                    <span class="font-mono text-gray-900">
-                        {{ $employee?->position?->default_start_time ? substr($employee->position->default_start_time, 0, 5) : '07:30' }} -
-                        {{ $employee?->position?->default_end_time ? substr($employee->position->default_end_time, 0, 5) : '17:00' }} WIB
-                    </span>
+                    @if($employee?->position?->isSecurity())
+                        <span class="font-mono text-gray-900 text-right">
+                            Rolling: Pagi 07:00-19:00 / Malam 19:00-07:00 WIB
+                        </span>
+                    @else
+                        <span class="font-mono text-gray-900">
+                            {{ $employee?->position?->default_start_time ? substr($employee->position->default_start_time, 0, 5) : '07:30' }} -
+                            {{ $employee?->position?->default_end_time ? substr($employee->position->default_end_time, 0, 5) : '17:00' }} WIB
+                        </span>
+                    @endif
                 </div>
                 <div class="py-2 flex justify-between items-center">
                     <span class="text-gray-500">Batas TL 0 (Tanpa Potongan)</span>
-                    <span class="font-medium text-amber-700 font-mono">
+                    <span class="font-medium text-amber-700 font-mono text-right">
                         @php
                             $tlGroup = $employee?->position?->tl_group;
-                            $tlZeroCutoff = match ($tlGroup) {
-                                'OB' => 's.d. 06:45 WIB',
-                                'SECURITY_NIGHT' => 's.d. 19:00 WIB',
+                            $tlZeroCutoff = match (true) {
+                                (bool) $employee?->position?->isSecurity() => 'Pagi s.d. 07:00 / Malam s.d. 19:00 WIB',
+                                $tlGroup === 'OB' => 's.d. 06:45 WIB',
                                 default => 's.d. 07:00 WIB',
                             };
                         @endphp

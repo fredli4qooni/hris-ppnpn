@@ -256,7 +256,7 @@
                     <h4>KEMENTERIAN KEUANGAN REPUBLIK INDONESIA</h4>
                     <h3>DIREKTORAT JENDERAL PERBENDAHARAAN</h3>
                     <h2>KANTOR WILAYAH DIREKTORAT JENDERAL PERBENDAHARAAN PROVINSI LAMPUNG</h2>
-                    <p>Jalan Gatot Subroto No. 34, Bandar Lampung 35226 &bull; Telepon: (0721) 481745</p>
+                    <p>Jalan Cut Mutia Nomor 23 A, Gulak Galik, Bandar Lampung 35214 &bull; Telepon: (0721) 487423 &bull; Faksimile: (0721) 487401</p>
                 </td>
             </tr>
         </table>

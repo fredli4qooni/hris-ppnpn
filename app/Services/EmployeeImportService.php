@@ -107,11 +107,17 @@ class EmployeeImportService
                         continue;
                     }
 
-                    // Resolve position
-                    $positionInput = $cleanRow['position_code'] ?? $cleanRow['kode_posisi'] ?? $cleanRow['posisi'] ?? 'OB';
-                    $position = Position::where('code', strtoupper($positionInput))
-                        ->orWhere('name', 'like', "%{$positionInput}%")
-                        ->first();
+                    // Resolve position (normalize generic "SATPAM" or rotating shift codes to canonical Satpam position)
+                    $positionInput = trim((string) ($cleanRow['position_code'] ?? $cleanRow['kode_posisi'] ?? $cleanRow['posisi'] ?? 'OB'));
+                    $upperPosition = strtoupper($positionInput);
+
+                    if (in_array($upperPosition, ['SATPAM', 'SECURITY', 'SECURITY_DAY', 'SECURITY_NIGHT'], true) || stripos($positionInput, 'satpam') !== false) {
+                        $position = Position::where('code', 'SECURITY_DAY')->first();
+                    } else {
+                        $position = Position::where('code', $upperPosition)
+                            ->orWhere('name', 'like', "%{$positionInput}%")
+                            ->first();
+                    }
 
                     if (! $position) {
                         $position = Position::first();

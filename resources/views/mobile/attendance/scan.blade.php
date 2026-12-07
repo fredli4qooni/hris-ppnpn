@@ -13,6 +13,11 @@
             isCheckedOut: {{ $isCheckedOut ? 'true' : 'false' }},
             defaultPositionId: {{ $defaultPosition?->id ?? 'null' }},
             defaultPositionName: '{{ addslashes($defaultPosition?->name ?? 'PPNPN') }}',
+            isSecurityEmployee: {{ ($isSecurityEmployee ?? false) ? 'true' : 'false' }},
+            securityPositionIds: {{ json_encode(array_values(array_filter([
+                $securityDayPosition?->id ? (string) $securityDayPosition->id : null,
+                $securityNightPosition?->id ? (string) $securityNightPosition->id : null,
+            ]))) }},
             hasTemplate: {{ $hasFaceEnrolled ? 'true' : 'false' }},
             officeLat: {{ $officeLocation?->latitude ?? -5.3971400 }},
             officeLng: {{ $officeLocation?->longitude ?? 105.2667900 }},
@@ -303,37 +308,97 @@
 
         @if($attendanceMode === 'CHECK_IN' || ($attendanceMode === 'CHECK_OUT' && $canCheckOut))
         <div x-show="canAccessScanner" class="space-y-4">
-        <!-- STEP 1: Konfirmasi Posisi Tugas Hari Ini (FR-201) -->
+        <!-- STEP 1: Konfirmasi Posisi / Shift Tugas Hari Ini (FR-201) -->
         <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 space-y-3">
             <div class="flex items-center space-x-2">
                 <span class="w-6 h-6 rounded-full bg-blue-100 text-[#0058A8] font-bold text-xs flex items-center justify-center">1</span>
-                <h3 class="font-bold text-gray-900 text-xs uppercase tracking-wider" x-text="attendanceMode === 'CHECK_OUT' ? 'Posisi Bertugas Hari Ini' : 'Pilih Posisi Tugas Hari Ini'">Pilih Posisi Tugas Hari Ini</h3>
+                <h3 class="font-bold text-gray-900 text-xs uppercase tracking-wider" x-text="attendanceMode === 'CHECK_OUT' ? 'Posisi Bertugas Hari Ini' : (isSecurityEmployee ? 'Pilih Shift Satpam Hari Ini' : 'Pilih Posisi Tugas Hari Ini')">
+                    {{ ($isSecurityEmployee ?? false) ? 'Pilih Shift Satpam Hari Ini' : 'Pilih Posisi Tugas Hari Ini' }}
+                </h3>
             </div>
 
             <template x-if="attendanceMode === 'CHECK_OUT'">
                 <div class="p-3 bg-blue-50/80 border border-blue-200 rounded-xl space-y-0.5">
-                    <span class="text-[10px] font-semibold text-blue-700 uppercase tracking-wide block">Posisi Presensi Terdaftar</span>
+                    <span class="text-[10px] font-semibold text-blue-700 uppercase tracking-wide block">Posisi / Shift Presensi Terdaftar</span>
                     <span class="text-xs font-bold text-blue-950 block" x-text="defaultPositionName"></span>
                 </div>
             </template>
 
             <template x-if="attendanceMode === 'CHECK_IN'">
                 <div>
-                    <label for="dutyPosition" class="block text-xs font-medium text-gray-700 mb-1">
-                        Posisi Bertugas Saat Ini <span class="text-rose-500">*</span>
-                    </label>
-                    <select 
-                        id="dutyPosition"
-                        x-model="selectedPositionId" 
-                        @change="handlePositionChange()"
-                        class="w-full text-xs font-medium text-gray-900 bg-gray-50 border border-gray-300 rounded-xl px-3 py-2.5 focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8] transition"
-                    >
-                        @foreach($activePositions as $pos)
-                            <option value="{{ $pos->id }}">
-                                {{ $pos->name }} (Jadwal: {{ substr($pos->default_start_time, 0, 5) }} - {{ substr($pos->default_end_time, 0, 5) }} WIB)
-                            </option>
-                        @endforeach
-                    </select>
+                    @if(($isSecurityEmployee ?? false) && $securityDayPosition && $securityNightPosition)
+                        <div class="space-y-2.5">
+                            <p class="text-[11px] text-gray-600 leading-relaxed">
+                                Posisi Anda: <strong class="text-gray-900">{{ $masterPositionName ?? 'Satpam' }}</strong> (Rolling Shift). Pilih shift bertugas hari ini:
+                            </p>
+
+                            <div class="grid grid-cols-2 gap-2.5">
+                                <!-- Shift Pagi -->
+                                <button
+                                    type="button"
+                                    @click="selectedPositionId = '{{ $securityDayPosition->id }}'; handlePositionChange()"
+                                    :class="String(selectedPositionId) === '{{ $securityDayPosition->id }}' ? 'bg-blue-50 border-[#0058A8] ring-2 ring-[#0058A8]/20 text-[#0B2A4A]' : 'bg-gray-50 border-gray-200 text-gray-700 hover:border-blue-300'"
+                                    class="p-3 rounded-2xl border-2 text-left transition cursor-pointer space-y-1.5"
+                                >
+                                    <div class="flex items-center justify-between">
+                                        <span class="w-8 h-8 rounded-xl flex items-center justify-center" :class="String(selectedPositionId) === '{{ $securityDayPosition->id }}' ? 'bg-[#0058A8] text-white' : 'bg-amber-100 text-amber-700'">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+                                        </span>
+                                        <span
+                                            x-show="String(selectedPositionId) === '{{ $securityDayPosition->id }}'"
+                                            class="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-full bg-[#0058A8] text-white"
+                                        >Dipilih</span>
+                                    </div>
+                                    <div>
+                                        <span class="block text-xs font-extrabold leading-tight">Shift Pagi</span>
+                                        <span class="block text-[10px] font-mono text-gray-500 mt-0.5">
+                                            {{ substr($securityDayPosition->default_start_time, 0, 5) }} - {{ substr($securityDayPosition->default_end_time, 0, 5) }} WIB
+                                        </span>
+                                    </div>
+                                </button>
+
+                                <!-- Shift Malam -->
+                                <button
+                                    type="button"
+                                    @click="selectedPositionId = '{{ $securityNightPosition->id }}'; handlePositionChange()"
+                                    :class="String(selectedPositionId) === '{{ $securityNightPosition->id }}' ? 'bg-slate-900 border-[#0B2A4A] ring-2 ring-[#0B2A4A]/25 text-white' : 'bg-gray-50 border-gray-200 text-gray-700 hover:border-slate-400'"
+                                    class="p-3 rounded-2xl border-2 text-left transition cursor-pointer space-y-1.5"
+                                >
+                                    <div class="flex items-center justify-between">
+                                        <span class="w-8 h-8 rounded-xl flex items-center justify-center" :class="String(selectedPositionId) === '{{ $securityNightPosition->id }}' ? 'bg-[#F8B810] text-[#0B2A4A]' : 'bg-slate-200 text-slate-700'">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path></svg>
+                                        </span>
+                                        <span
+                                            x-show="String(selectedPositionId) === '{{ $securityNightPosition->id }}'"
+                                            class="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded-full bg-[#F8B810] text-[#0B2A4A]"
+                                        >Dipilih</span>
+                                    </div>
+                                    <div>
+                                        <span class="block text-xs font-extrabold leading-tight">Shift Malam</span>
+                                        <span class="block text-[10px] font-mono mt-0.5" :class="String(selectedPositionId) === '{{ $securityNightPosition->id }}' ? 'text-blue-200' : 'text-gray-500'">
+                                            {{ substr($securityNightPosition->default_start_time, 0, 5) }} - {{ substr($securityNightPosition->default_end_time, 0, 5) }} WIB
+                                        </span>
+                                    </div>
+                                </button>
+                            </div>
+                        </div>
+                    @else
+                        <label for="dutyPosition" class="block text-xs font-medium text-gray-700 mb-1">
+                            Posisi Bertugas Saat Ini <span class="text-rose-500">*</span>
+                        </label>
+                        <select 
+                            id="dutyPosition"
+                            x-model="selectedPositionId" 
+                            @change="handlePositionChange()"
+                            class="w-full text-xs font-medium text-gray-900 bg-gray-50 border border-gray-300 rounded-xl px-3 py-2.5 focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8] transition"
+                        >
+                            @foreach($activePositions as $pos)
+                                <option value="{{ $pos->id }}">
+                                    {{ $pos->name }} (Jadwal: {{ substr($pos->default_start_time, 0, 5) }} - {{ substr($pos->default_end_time, 0, 5) }} WIB)
+                                </option>
+                            @endforeach
+                        </select>
+                    @endif
                 </div>
             </template>
 
@@ -844,6 +909,8 @@
                 },
                 defaultPositionId: config.defaultPositionId,
                 defaultPositionName: config.defaultPositionName,
+                isSecurityEmployee: Boolean(config.isSecurityEmployee),
+                securityPositionIds: Array.isArray(config.securityPositionIds) ? config.securityPositionIds : [],
                 selectedPositionId: config.defaultPositionId,
                 isDifferentPosition: false,
                 hasTemplate: config.hasTemplate,
@@ -1061,6 +1128,10 @@
                 },
 
                 handlePositionChange() {
+                    if (this.isSecurityEmployee && this.securityPositionIds.includes(String(this.selectedPositionId))) {
+                        this.isDifferentPosition = false;
+                        return;
+                    }
                     this.isDifferentPosition = (String(this.selectedPositionId) !== String(this.defaultPositionId));
                 },
 

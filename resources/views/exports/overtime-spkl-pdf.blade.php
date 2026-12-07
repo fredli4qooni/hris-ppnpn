@@ -37,7 +37,8 @@
             <h1>Kementerian Keuangan Republik Indonesia</h1>
             <h1>Direktorat Jenderal Perbendaharaan</h1>
             <h2>{{ $settings->satker_name }}</h2>
-            <p>Jl. Cut Mutia Nomor 23 A, Gulak Galik, Bandar Lampung - 35214 &bull; Telepon: (0721) 487423</p>
+            <p>Jalan Cut Mutia Nomor 23 A, Gulak Galik, Bandar Lampung 35214 &bull; Telepon: (0721) 487423 &bull; Faksimile: (0721) 487401</p>
+            <p>Laman: https://djpb.kemenkeu.go.id/kanwil/lampung/id/ &bull; Pos-el: kanwildjpb.lampung@kemenkeu.go.id</p>
         </div>
     </div>
 

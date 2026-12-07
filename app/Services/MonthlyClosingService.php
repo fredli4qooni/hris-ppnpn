@@ -106,7 +106,7 @@ class MonthlyClosingService
             'id' => $emp->id,
             'employee_code' => $emp->employee_code,
             'name' => $emp->full_name,
-            'position_name' => $emp->position?->name ?? 'PPNPN',
+            'position_name' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
         ])->values()->all();
 
         $employees = $employeeId !== null
@@ -248,7 +248,7 @@ class MonthlyClosingService
                     'employee_id' => $employee->id,
                     'employee_code' => $employee->employee_code,
                     'name' => $employee->full_name,
-                    'position_name' => $employee->position?->name ?? 'PPNPN',
+                    'position_name' => $employee->position?->getMasterDisplayName() ?? 'PPNPN',
                     'hours_with_letter' => $overtimeSummary['hours_with_letter'],
                     'letter_numbers' => $overtimeSummary['letter_numbers'],
                 ];
@@ -260,7 +260,7 @@ class MonthlyClosingService
                 'name' => $employee->full_name,
                 'spk_number' => $employee->spk_number ?? 'SPK-20/WPB.08/PPK/2025',
                 'position_code' => $employee->position?->code ?? '-',
-                'position_name' => $employee->position?->name ?? 'PPNPN',
+                'position_name' => $employee->position?->getMasterDisplayName() ?? 'PPNPN',
                 'base_salary' => $baseSalary,
                 'default_base_salary' => $defaultBaseSalary,
                 'has_salary_override' => $hasSalaryOverride,

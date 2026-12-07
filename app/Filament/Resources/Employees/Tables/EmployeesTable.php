@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Employees\Tables;
 
 use App\Models\Employee;
+use App\Models\Position;
 use App\Models\User;
 use App\Services\BiometricVerificationService;
 use Carbon\Carbon;
@@ -51,6 +52,7 @@ class EmployeesTable
 
                 TextColumn::make('position.name')
                     ->label('Posisi Tugas')
+                    ->formatStateUsing(fn (?string $state, Employee $record): string => $record->position?->getMasterDisplayName() ?? (string) $state)
                     ->badge()
                     ->color('primary')
                     ->sortable(),
@@ -104,7 +106,23 @@ class EmployeesTable
             ->filters([
                 SelectFilter::make('position_id')
                     ->label('Posisi Kerja')
-                    ->relationship('position', 'name'),
+                    ->options(fn (): array => Position::employeeMasterOptions())
+                    ->query(function ($query, array $data) {
+                        if (empty($data['value'])) {
+                            return $query;
+                        }
+
+                        $selectedPosition = Position::query()->find((int) $data['value']);
+                        if ($selectedPosition?->isSecurity()) {
+                            $securityIds = Position::query()
+                                ->whereIn('code', Position::SECURITY_CODES)
+                                ->pluck('id');
+
+                            return $query->whereIn('position_id', $securityIds);
+                        }
+
+                        return $query->where('position_id', (int) $data['value']);
+                    }),
 
                 SelectFilter::make('supervisor_id')
                     ->label('Supervisor Lapangan')

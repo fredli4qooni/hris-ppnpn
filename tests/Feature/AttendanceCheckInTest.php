@@ -568,4 +568,43 @@ class AttendanceCheckInTest extends TestCase
         $this->assertSame('2026-11-18', $overnightLate['work_date']);
         $this->assertSame(330, $overnightLate['late_minutes']);
     }
+
+    /**
+     * Test Satpam is collapsed into a single "Satpam" master position in Employee Data
+     * while the mobile check-in scanner offers rolling Shift Pagi / Shift Malam selection.
+     */
+    public function test_satpam_position_is_unified_in_employee_master_and_offers_rolling_shift_picker_on_scanner(): void
+    {
+        $securityDay = Position::where('code', 'SECURITY_DAY')->firstOrFail();
+
+        // 1. Employee master options collapse SECURITY_DAY and SECURITY_NIGHT into a single "Satpam" option
+        $masterOptions = Position::employeeMasterOptions();
+        $this->assertSame('Satpam', $masterOptions[$securityDay->id]);
+        $this->assertArrayNotHasKey($this->securityNightPosition->id, $masterOptions);
+        $this->assertNotContains('Satpam (Shift Pagi)', $masterOptions);
+        $this->assertNotContains('Satpam (Shift Malam)', $masterOptions);
+        $this->assertSame($securityDay->id, Position::canonicalEmployeePositionId($this->securityNightPosition->id));
+        $this->assertSame('Satpam', $securityDay->getMasterDisplayName());
+        $this->assertSame('Satpam', $this->securityNightPosition->getMasterDisplayName());
+
+        // 2. Assign employee as Satpam and check mobile scanner in morning (defaults to Shift Pagi)
+        $this->employee->update(['position_id' => $securityDay->id]);
+
+        Carbon::setTestNow(Carbon::parse('2026-11-18 06:50:00', 'Asia/Jakarta'));
+        $morningResponse = $this->actingAs($this->karyawanUser)->get('/mobile/attendance');
+        $morningResponse->assertOk();
+        $morningResponse->assertViewHas('isSecurityEmployee', true);
+        $this->assertSame($securityDay->id, $morningResponse->viewData('defaultPosition')->id);
+        $morningResponse->assertSee('Pilih Shift Satpam Hari Ini');
+        $morningResponse->assertSee('Shift Pagi');
+        $morningResponse->assertSee('Shift Malam');
+
+        // 3. Check mobile scanner in evening (auto-suggests Shift Malam while still offering Shift Pagi)
+        Carbon::setTestNow(Carbon::parse('2026-11-18 18:45:00', 'Asia/Jakarta'));
+        $eveningResponse = $this->actingAs($this->karyawanUser)->get('/mobile/attendance');
+        $eveningResponse->assertOk();
+        $this->assertSame($this->securityNightPosition->id, $eveningResponse->viewData('defaultPosition')->id);
+        $eveningResponse->assertSee('Shift Pagi');
+        $eveningResponse->assertSee('Shift Malam');
+    }
 }

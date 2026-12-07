@@ -19,6 +19,10 @@ class OvertimeSetting extends Model
         'signer_name',
         'signer_title',
         'signer_nip',
+        'ppk_name',
+        'ppk_title',
+        'ppk_nip',
+        'spk_number',
         'spkl_sequence_start',
         'sptpl_sequence_start',
         'spkl_template_body',
@@ -53,10 +57,34 @@ class OvertimeSetting extends Model
             'signer_name' => 'Pak Dedi',
             'signer_title' => 'Kepala Bagian Umum',
             'signer_nip' => '196908021989121002',
+            'ppk_name' => 'Pak Dedi',
+            'ppk_title' => 'Pejabat Pembuat Komitmen (PPK)',
+            'ppk_nip' => '196908021989121002',
+            'spk_number' => 'SPK-20/WPB.08/PPK/2025',
             'spkl_sequence_start' => 1,
             'sptpl_sequence_start' => 1,
             'spkl_template_body' => self::defaultSpklTemplate(),
         ]);
+    }
+
+    public function getPpkName(): string
+    {
+        return filled($this->ppk_name) ? (string) $this->ppk_name : (string) $this->signer_name;
+    }
+
+    public function getPpkTitle(): string
+    {
+        return filled($this->ppk_title) ? (string) $this->ppk_title : 'Pejabat Pembuat Komitmen (PPK)';
+    }
+
+    public function getPpkNip(): ?string
+    {
+        return filled($this->ppk_nip) ? (string) $this->ppk_nip : null;
+    }
+
+    public function getSpkNumber(): string
+    {
+        return filled($this->spk_number) ? (string) $this->spk_number : 'SPK-20/WPB.08/PPK/2025';
     }
 
     /**

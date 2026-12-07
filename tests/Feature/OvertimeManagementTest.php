@@ -19,6 +19,7 @@ use Carbon\Carbon;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -629,6 +630,93 @@ class OvertimeManagementTest extends TestCase
             $this->assertSame(2.5, (float) $day3After['hours_with_letter']);
             $this->assertSame(0.0, (float) $day3After['hours_without_letter']);
             $this->assertSame($approved->id, $day3After['approved_sptpl_id']);
+            $this->assertSame('ADMIN_ISSUED', $day3After['status']);
+
+            // PDF export colors the admin-issued performance letter cell blue and includes color legend
+            $this->actingAs($this->pakDedi)
+                ->get(route('admin.overtime.recap.pdf', ['year' => 2026, 'month' => 12]))
+                ->assertOk()
+                ->assertSee('ot-admin-issued', false)
+                ->assertSee('Surat Diterbitkan oleh Admin atas Penilaian Kinerja')
+                ->assertDontSee('Tarif')
+                ->assertDontSee('Rp ');
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_sptpl_modal_supports_drag_and_drop_letter_upload_and_upgrades_without_letter_request(): void
+    {
+        Storage::fake('public');
+        Carbon::setTestNow(Carbon::create(2026, 12, 6, 14, 0, 0, 'Asia/Jakarta'));
+
+        try {
+            // Existing WITHOUT_LETTER initiative request on 2026-12-04 (like Dewi Nadila's case)
+            $existingWithoutLetter = OvertimeRequest::create([
+                'request_type' => OvertimeRequest::TYPE_WITHOUT_LETTER,
+                'letter_year' => 2026,
+                'draft_code' => 'DRF-LMBR-20261204140000-TEST1',
+                'start_date' => '2026-12-04',
+                'end_date' => '2026-12-04',
+                'letter_date' => '2026-12-04',
+                'day_type' => OvertimeRequest::DAY_TYPE_WORKDAY,
+                'signer_name' => 'Pak Dedi',
+                'signer_title' => 'Kepala Bagian Umum',
+                'status' => OvertimeRequest::STATUS_SUBMITTED,
+                'proposer_id' => $this->employeeUser->id,
+            ]);
+            $existingWithoutLetter->items()->create([
+                'employee_id' => $this->employee->id,
+                'start_time' => '18:00',
+                'end_time' => '20:00',
+                'duration_minutes' => 120,
+                'duration_hours' => 2.0,
+                'description' => 'Lembur inisiatif tanpa surat awal',
+            ]);
+
+            $attendance = Attendance::create([
+                'employee_id' => $this->employee->id,
+                'position_id' => $this->employee->position_id,
+                'date' => '2026-12-04',
+                'check_in_at' => Carbon::create(2026, 12, 4, 7, 10, 0, 'Asia/Jakarta'),
+                'check_out_at' => Carbon::create(2026, 12, 4, 20, 5, 0, 'Asia/Jakarta'),
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            // 1. Page renders the Drag & Drop upload area inside the SPTPL modal
+            $this->actingAs($this->masYudha)
+                ->get('/admin/overtime-recap-page?year=2026&month=12')
+                ->assertOk()
+                ->assertSee('Drag & Drop your files or')
+                ->assertSee('handleSptplDrop', false);
+
+            // 2. Upload a PDF letter via Livewire property and submit SPTPL conversion
+            $fakeLetter = UploadedFile::fake()->create('surat-lembur-resmi.pdf', 120, 'application/pdf');
+
+            Livewire::withQueryParams(['year' => 2026, 'month' => 12])
+                ->test(OvertimeRecapPage::class)
+                ->set('sptplAttachment', $fakeLetter)
+                ->call(
+                    'createSptplFromAttendance',
+                    $attendance->id,
+                    '18:00',
+                    '20:00',
+                    'Penerbitan SPTPL dengan lampiran surat tugas resmi',
+                    true
+                )
+                ->assertReturned(fn (array $res): bool => $res['ok'] === true && str_starts_with((string) $res['code'], 'DRF-SPTPL-'));
+
+            $created = OvertimeRequest::query()
+                ->where('request_type', OvertimeRequest::TYPE_WITH_LETTER)
+                ->where('replaces_overtime_request_id', $existingWithoutLetter->id)
+                ->firstOrFail();
+
+            $this->assertNotNull($created->attachment_pdf_path);
+            $this->assertTrue(Storage::disk('public')->exists($created->attachment_pdf_path));
+            $this->assertTrue((bool) ($created->imported_pdf_summary['has_uploaded_letter'] ?? false));
+            $this->assertSame(OvertimeRequest::STATUS_CANCELLED, $existingWithoutLetter->fresh()->status);
         } finally {
             Carbon::setTestNow();
         }

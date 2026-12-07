@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Export;
 
 use App\Http\Controllers\Controller;
+use App\Models\OvertimeSetting;
 use App\Models\User;
 use App\Services\MonthlyClosingService;
 use Carbon\Carbon;
@@ -41,9 +42,11 @@ class PayrollReportController extends Controller
         $month = (int) $request->input('month', now()->month);
 
         $data = $this->closingService->getPayrollData($year, $month);
+        $settings = OvertimeSetting::current();
+        $printedAt = Carbon::now('Asia/Jakarta')->locale('id');
         $fileName = "Rekap_Honorarium_PPNPN_{$data['year']}_{$data['month']}.csv";
 
-        return response()->streamDownload(function () use ($data): void {
+        return response()->streamDownload(function () use ($data, $settings, $printedAt): void {
             $handle = fopen('php://output', 'w');
             if ($handle === false) {
                 return;
@@ -56,11 +59,12 @@ class PayrollReportController extends Controller
             fputcsv($handle, ['KEMENTERIAN KEUANGAN REPUBLIK INDONESIA']);
             fputcsv($handle, ['DIREKTORAT JENDERAL PERBENDAHARAAN']);
             fputcsv($handle, ['KANTOR WILAYAH PROVINSI LAMPUNG']);
+            fputcsv($handle, ['Jalan Cut Mutia Nomor 23 A, Gulak Galik, Bandar Lampung 35214 • Telepon: (0721) 487423 • Faksimile: (0721) 487401']);
             fputcsv($handle, ['DAFTAR REKAPITULASI KEHADIRAN DAN PEMOTONGAN HONORARIUM PPNPN']);
-            fputcsv($handle, ['Surat Perintah Kerja (SPK): SPK-20/WPB.08/PPK/2025']);
+            fputcsv($handle, ['Surat Perintah Kerja (SPK): '.$settings->getSpkNumber()]);
             fputcsv($handle, ["Periode Bulan: {$data['period_label']}"]);
             fputcsv($handle, ['Status Periode: '.($data['is_locked'] ? 'TERKUNCI / RESMI' : 'DRAF BERJALAN')]);
-            fputcsv($handle, ['Tanggal Unduh: '.Carbon::now('Asia/Jakarta')->translatedFormat('d F Y, H:i:s').' WIB']);
+            fputcsv($handle, ['Tanggal Unduh: '.$printedAt->copy()->translatedFormat('d F Y, H:i:s').' WIB']);
             fputcsv($handle, []); // Empty line separator
 
             // Table Column Headers
@@ -147,9 +151,14 @@ class PayrollReportController extends Controller
 
             // Sign-off note
             fputcsv($handle, []);
-            fputcsv($handle, ['Bandar Lampung, '.Carbon::now('Asia/Jakarta')->translatedFormat('d F Y')]);
-            fputcsv($handle, ['Pejabat Pembuat Komitmen (PPK)']);
-            fputcsv($handle, ['Kanwil DJPb Provinsi Lampung']);
+            fputcsv($handle, ['Bandar Lampung, '.$printedAt->copy()->translatedFormat('d F Y')]);
+            fputcsv($handle, [$settings->getPpkTitle()]);
+            fputcsv($handle, ['Satker Kanwil DJPb Provinsi Lampung']);
+            fputcsv($handle, []);
+            fputcsv($handle, [$settings->getPpkName()]);
+            if ($settings->getPpkNip()) {
+                fputcsv($handle, ['NIP. '.$settings->getPpkNip()]);
+            }
 
             fclose($handle);
         }, $fileName, [
@@ -169,7 +178,13 @@ class PayrollReportController extends Controller
         $month = (int) $request->input('month', now()->month);
 
         $data = $this->closingService->getPayrollData($year, $month);
-        $data['printedAt'] = Carbon::now('Asia/Jakarta');
+        $settings = OvertimeSetting::current();
+        $data['printedAt'] = Carbon::now('Asia/Jakarta')->locale('id');
+        $data['settings'] = $settings;
+        $data['ppkName'] = $settings->getPpkName();
+        $data['ppkTitle'] = $settings->getPpkTitle();
+        $data['ppkNip'] = $settings->getPpkNip();
+        $data['spkNumber'] = $settings->getSpkNumber();
 
         return view('exports.payroll-report-pdf', $data);
     }

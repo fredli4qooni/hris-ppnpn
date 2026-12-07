@@ -18,6 +18,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Validation\ValidationException;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 class OvertimeRecapPage extends Page
 {
@@ -38,6 +39,13 @@ class OvertimeRecapPage extends Page
     public int $selectedMonth;
 
     public ?int $selectedEmployeeId = null;
+
+    public TemporaryUploadedFile|string|null $sptplAttachment = null;
+
+    public function clearSptplAttachment(): void
+    {
+        $this->sptplAttachment = null;
+    }
 
     public function mount(): void
     {
@@ -117,14 +125,32 @@ class OvertimeRecapPage extends Page
             ];
         }
 
+        $attachmentPath = null;
+
         try {
+            if ($this->sptplAttachment instanceof TemporaryUploadedFile) {
+                $this->validate(
+                    [
+                        'sptplAttachment' => ['file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
+                    ],
+                    [
+                        'sptplAttachment.mimes' => 'Format lampiran surat harus berupa PDF, JPG, atau PNG.',
+                        'sptplAttachment.max' => 'Ukuran file lampiran surat maksimal 5 MB.',
+                    ]
+                );
+
+                $stored = $this->sptplAttachment->store('overtime/attachments', 'public');
+                $attachmentPath = is_string($stored) ? $stored : null;
+            }
+
             $result = app(OvertimeService::class)->createSptplFromAttendance(
                 $user,
                 $attendance,
                 $startTime,
                 $endTime,
                 $description,
-                $submitImmediately
+                $submitImmediately,
+                $attachmentPath
             );
         } catch (ValidationException $e) {
             $firstMessage = collect($e->errors())->flatten()->first() ?? 'Data pengajuan SPTPL belum valid.';
@@ -147,6 +173,8 @@ class OvertimeRecapPage extends Page
                 'view_url' => null,
             ];
         }
+
+        $this->sptplAttachment = null;
 
         $created = $result['request'];
         $warning = $result['spkl_warning'];

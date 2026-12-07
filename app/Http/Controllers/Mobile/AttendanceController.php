@@ -105,11 +105,26 @@ class AttendanceController extends Controller
             $scheduledCheckOutTime = $scheduleEnd->format('H:i');
         }
 
+        $isSecurityEmployee = (bool) $employee->position?->isSecurity();
+        $securityDayPosition = $activePositions->firstWhere('code', 'SECURITY_DAY');
+        $securityNightPosition = $activePositions->firstWhere('code', 'SECURITY_NIGHT');
+
+        $suggestedSecurityPosition = ($serverNow->hour >= 15 || $serverNow->hour < 5)
+            ? ($securityNightPosition ?? $securityDayPosition ?? $employee->position)
+            : ($securityDayPosition ?? $securityNightPosition ?? $employee->position);
+
+        $defaultPosition = $activeAttendance?->position
+            ?? ($isSecurityEmployee ? $suggestedSecurityPosition : $employee->position);
+
         return view('mobile.attendance.scan', [
             'user' => $user,
             'employee' => $employee,
             'activePositions' => $activePositions,
-            'defaultPosition' => $activeAttendance?->position ?? $employee->position,
+            'defaultPosition' => $defaultPosition,
+            'masterPositionName' => $employee->position?->getMasterDisplayName() ?? 'PPNPN',
+            'isSecurityEmployee' => $isSecurityEmployee,
+            'securityDayPosition' => $securityDayPosition,
+            'securityNightPosition' => $securityNightPosition,
             'officeLocation' => $officeLocation,
             'hasFaceEnrolled' => true,
             'activeAttendance' => $activeAttendance,

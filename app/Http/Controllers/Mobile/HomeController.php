@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Mobile;
 use App\Http\Controllers\Controller;
 use App\Models\Attendance;
 use App\Models\User;
+use App\Services\IndonesianHolidayCalendarService;
 use Carbon\Carbon;
 use Illuminate\Contracts\View\View;
 use Illuminate\Filesystem\FilesystemAdapter;
@@ -14,6 +15,10 @@ use Illuminate\Support\Facades\Storage;
 
 class HomeController extends Controller
 {
+    public function __construct(
+        protected IndonesianHolidayCalendarService $holidayCalendarService
+    ) {}
+
     /**
      * Display the employee mobile home dashboard.
      */
@@ -25,6 +30,8 @@ class HomeController extends Controller
 
         $nowWib = Carbon::now('Asia/Jakarta');
         $todayFormatted = $nowWib->copy()->locale('id')->translatedFormat('l, d F Y');
+        $monthHolidayEntries = $this->holidayCalendarService->getMonthHolidayEntries($nowWib->year, $nowWib->month);
+        $todayHoliday = $monthHolidayEntries[$nowWib->day] ?? null;
 
         $summaryPeriod = $request->query('summary_period') === 'last_month' ? 'last_month' : 'this_month';
         $targetMonth = $summaryPeriod === 'last_month'
@@ -116,6 +123,7 @@ class HomeController extends Controller
             'initials' => $initials,
             'photoUrl' => $photoUrl,
             'todayFormatted' => $todayFormatted,
+            'todayHoliday' => $todayHoliday,
             'contractDays' => $contractDays,
             'ews' => $ews,
             'activePoints' => $activePoints,

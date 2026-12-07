@@ -79,8 +79,8 @@ class OvertimeRequestInfolist
                             ->columnSpanFull(),
 
                         TextEntry::make('attachment_url')
-                            ->label('Lampiran PDF')
-                            ->state(fn (OvertimeRequest $record): string => $record->attachment_pdf_path ? 'Buka PDF Lampiran' : '-')
+                            ->label('Lampiran Surat (PDF / Gambar)')
+                            ->state(fn (OvertimeRequest $record): string => $record->attachment_pdf_path ? 'Buka Lampiran Surat' : '-')
                             ->url(fn (OvertimeRequest $record): ?string => $record->attachment_pdf_path ? Storage::disk('public')->url($record->attachment_pdf_path) : null, shouldOpenInNewTab: true),
                     ]),
 

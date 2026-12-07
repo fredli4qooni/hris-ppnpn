@@ -8,6 +8,7 @@ use App\Models\AuditLog;
 use App\Models\Employee;
 use App\Models\LeaveRequest;
 use App\Models\MonthlyPeriodClosing;
+use App\Models\OvertimeSetting;
 use App\Models\User;
 use App\Models\ViolationSanction;
 use App\Services\LeaveRequestService;
@@ -341,6 +342,14 @@ class MonthlyClosingAndExportTest extends TestCase
         $year = 2026;
         $month = 11;
 
+        $settings = OvertimeSetting::current();
+        $settings->update([
+            'ppk_name' => 'Pak Dedi',
+            'ppk_title' => 'Pejabat Pembuat Komitmen (PPK)',
+            'ppk_nip' => '196908021989121002',
+            'spk_number' => 'SPK-20/WPB.08/PPK/2025',
+        ]);
+
         $this->actingAs($this->adminUser);
 
         $response = $this->get(route('admin.payroll.export-pdf', [
@@ -350,14 +359,21 @@ class MonthlyClosingAndExportTest extends TestCase
 
         $response->assertOk();
         $response->assertViewIs('exports.payroll-report-pdf');
+        $response->assertSee('images/logo-djpb.png');
         $response->assertSee('KEMENTERIAN KEUANGAN REPUBLIK INDONESIA');
         $response->assertSee('DIREKTORAT JENDERAL PERBENDAHARAAN');
         $response->assertSee('KANTOR WILAYAH PROVINSI LAMPUNG');
+        $response->assertSee('Jalan Cut Mutia Nomor 23 A, Gulak Galik, Bandar Lampung 35214');
+        $response->assertSee('kanwildjpb.lampung@kemenkeu.go.id');
         $response->assertSee('DAFTAR REKAPITULASI KEHADIRAN DAN PEMOTONGAN HONORARIUM PPNPN');
         $response->assertSee('SPK-20/WPB.08/PPK/2025');
         $response->assertSee('Pejabat Pembuat Komitmen (PPK)');
         $response->assertSee('Bandar Lampung');
-        $response->assertSee('MOHAMAD AGUS PRIYANTO');
+        $response->assertSee('Pak Dedi');
+        $response->assertSee('NIP. 196908021989121002');
+        $response->assertDontSee('MOHAMAD AGUS PRIYANTO');
+        $response->assertDontSee('Gatot Subroto');
+        $response->assertDontSee('*Dual Accumulation Isolation*');
     }
 
     public function test_karyawan_cannot_access_export_endpoints(): void

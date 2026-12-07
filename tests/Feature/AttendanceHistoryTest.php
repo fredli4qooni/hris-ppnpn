@@ -422,4 +422,40 @@ class AttendanceHistoryTest extends TestCase
         $this->assertStringStartsWith('/storage/', $att->check_in_photo_url);
         $this->assertStringStartsWith('/storage/', $att->check_out_photo_url);
     }
+
+    /**
+     * Test user mobile attendance calendar & home dashboard display Indonesian national holidays and collective leave.
+     */
+    public function test_mobile_calendar_and_home_display_national_holidays_and_collective_leave(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-25 09:00:00', 'Asia/Jakarta'));
+
+        $response = $this->actingAs($this->karyawanUser)->get('/mobile/attendance/history?month=12&year=2026');
+
+        $response->assertOk();
+        $response->assertViewHasAll(['monthHolidays', 'calendarSummary']);
+
+        $calendarDays = collect($response->viewData('calendarDays'));
+        $day24 = $calendarDays->firstWhere('day', 24);
+        $day25 = $calendarDays->firstWhere('day', 25);
+
+        $this->assertTrue($day24['is_collective_leave']);
+        $this->assertSame('collective_leave', $day24['state']);
+        $this->assertStringContainsString('Cuti Bersama', (string) $day24['holiday_name']);
+
+        $this->assertTrue($day25['is_national_holiday']);
+        $this->assertSame('national_holiday', $day25['state']);
+        $this->assertStringContainsString('Natal', (string) $day25['holiday_name']);
+
+        $response->assertSee('Libur Nasional');
+        $response->assertSee('Cuti Bersama');
+        $response->assertSee('Kelahiran Yesus Kristus (Hari Raya Natal)');
+        $response->assertSee('Cuti Bersama Kelahiran Yesus Kristus (Natal)');
+
+        // Mobile Home dashboard also reflects today's national holiday
+        $homeResponse = $this->actingAs($this->karyawanUser)->get('/mobile/home');
+        $homeResponse->assertOk();
+        $homeResponse->assertSee('Libur Nasional');
+        $homeResponse->assertSee('Kelahiran Yesus Kristus (Hari Raya Natal)');
+    }
 }

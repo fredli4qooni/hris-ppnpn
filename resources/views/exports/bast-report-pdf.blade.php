@@ -81,7 +81,7 @@
                     <h2 class="text-xs font-bold uppercase tracking-widest text-gray-700">Kementerian Keuangan Republik Indonesia</h2>
                     <h1 class="text-sm font-extrabold uppercase tracking-wide text-gray-900">Direktorat Jenderal Perbendaharaan</h1>
                     <h3 class="text-xs font-bold uppercase tracking-wider text-[#0058A8]">Kantor Wilayah Provinsi Lampung</h3>
-                    <p class="text-[10px] text-gray-600 mt-0.5">Jl. Gatot Subroto No. 44, Pahoman, Teluk Betung Utara, Kota Bandar Lampung 35213</p>
+                    <p class="text-[10px] text-gray-600 mt-0.5">Jalan Cut Mutia Nomor 23 A, Gulak Galik, Bandar Lampung 35214 &bull; Telepon: (0721) 487423 &bull; Faksimile: (0721) 487401</p>
                 </div>
             </div>
         </div>

@@ -372,4 +372,45 @@ class LeaveRequestApprovalTest extends TestCase
             ->get(LeaveRequestResource::getUrl('index'))
             ->assertForbidden();
     }
+
+    public function test_team_availability_calendar_displays_check_in_out_preview_and_holidays(): void
+    {
+        Attendance::create([
+            'employee_id' => $this->employee->id,
+            'position_id' => $this->employee->position_id,
+            'office_location_id' => 1,
+            'date' => '2026-12-08',
+            'check_in_at' => '2026-12-08 07:05:00',
+            'check_out_at' => '2026-12-08 17:02:00',
+            'status' => Attendance::STATUS_ON_TIME,
+            'check_out_status' => Attendance::CHECK_OUT_ON_TIME,
+            'late_minutes' => 0,
+            'early_leave_minutes' => 0,
+            'tl_category' => Attendance::TL_NONE,
+            'deduction_percentage' => 0.00,
+            'shift_type' => Attendance::SHIFT_NORMAL,
+        ]);
+
+        $calendarData = $this->service->getTeamAvailability(2026, 12);
+        $empRow = collect($calendarData['matrix'])->firstWhere('id', $this->employee->id);
+
+        $this->assertSame('PRESENT', $empRow['days']['2026-12-08']['status']);
+        $this->assertSame('07:05', $empRow['days']['2026-12-08']['check_in_short']);
+        $this->assertSame('17:02', $empRow['days']['2026-12-08']['check_out_short']);
+        $this->assertSame('on_time', $empRow['days']['2026-12-08']['attendance_state']);
+        $this->assertSame('COLLECTIVE_LEAVE', $empRow['days']['2026-12-24']['status']);
+        $this->assertSame('NATIONAL_HOLIDAY', $empRow['days']['2026-12-25']['status']);
+
+        $response = $this->actingAs($this->adminUser)
+            ->get(route('filament.admin.pages.team-availability-calendar', [
+                'year' => 2026,
+                'month' => 12,
+            ]));
+
+        $response->assertOk();
+        $response->assertSee('07:05');
+        $response->assertSee('17:02');
+        $response->assertSee('tac-att-btn', false);
+        $response->assertSee('Kelahiran Yesus Kristus (Hari Raya Natal)');
+    }
 }

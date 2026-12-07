@@ -304,16 +304,26 @@ class LeaveRequestService
     {
         $startOfMonth = Carbon::createFromDate($year, $month, 1)->startOfDay();
         $endOfMonth = $startOfMonth->copy()->endOfMonth()->startOfDay();
+        /** @var IndonesianHolidayCalendarService $holidayService */
+        $holidayService = app(IndonesianHolidayCalendarService::class);
+        $holidayEntriesByDay = $holidayService->getMonthHolidayEntries($year, $month);
+        $calendarMeta = $holidayService->buildMonthCalendar($year, $month, $holidayEntriesByDay);
 
-        // 1. Generate array hari dalam bulan
+        // 1. Generate array hari dalam bulan beserta Hari Libur Nasional & Cuti Bersama
         $days = [];
         $current = $startOfMonth->copy();
         while ($current->lte($endOfMonth)) {
+            $dayMeta = $calendarMeta['days'][$current->day] ?? null;
+
             $days[] = [
                 'date' => $current->toDateString(),
                 'day' => $current->day,
-                'dayName' => $current->translatedFormat('D'),
+                'dayName' => $dayMeta['day_short'] ?? $current->copy()->locale('id')->translatedFormat('D'),
                 'isWeekend' => $current->isWeekend(),
+                'isNationalHoliday' => (bool) ($dayMeta['is_national_holiday'] ?? false),
+                'isCollectiveLeave' => (bool) ($dayMeta['is_collective_leave'] ?? false),
+                'holidayName' => $dayMeta['holiday_name'] ?? null,
+                'holidayNotes' => $dayMeta['holiday_notes'] ?? null,
             ];
             $current->addDay();
         }
@@ -359,9 +369,16 @@ class LeaveRequestService
         // 5. Susun matriks ketersediaan dan hitung potensi bentrok per posisi per hari
         $matrix = [];
         $positionStaffCounts = [];
+        $resolvePhotoUrl = static function (?string $path): ?string {
+            if (! $path) {
+                return null;
+            }
+
+            return '/storage/'.ltrim($path, '/');
+        };
 
         foreach ($employees as $emp) {
-            $posName = $emp->position?->name ?? 'PPNPN';
+            $posName = $emp->position?->getMasterDisplayName() ?? 'PPNPN';
             $positionStaffCounts[$posName] = ($positionStaffCounts[$posName] ?? 0) + 1;
         }
 
@@ -372,7 +389,7 @@ class LeaveRequestService
                 'id' => $emp->id,
                 'name' => $emp->full_name,
                 'code' => $emp->employee_code,
-                'position' => $emp->position?->name ?? 'PPNPN',
+                'position' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
                 'position_id' => $emp->position_id,
                 'leave_quota' => $emp->leave_quota_balance,
                 'days' => [],
@@ -390,48 +407,115 @@ class LeaveRequestService
                 $cellStatus = 'SCHEDULED';
                 $cellLabel = 'Jadwal';
                 $cellColor = 'slate';
+                $attendanceState = null;
+                $checkInShort = null;
+                $checkOutShort = null;
+                $attendanceDetail = null;
 
-                if ($isWeekend) {
-                    $cellStatus = 'WEEKEND';
-                    $cellLabel = 'Libur';
-                    $cellColor = 'gray';
-                } else {
-                    $activeLeave = $empLeaves->first(function ($leave) use ($dateStr): bool {
+                /** @var Attendance|null $att */
+                $att = $empAttendances[$dateStr] ?? null;
+                $hasActualAttendance = $att !== null && (
+                    $att->check_in_at !== null
+                    || in_array($att->status, [
+                        Attendance::STATUS_ON_TIME,
+                        Attendance::STATUS_TOLERANCE,
+                        Attendance::STATUS_LATE_TL,
+                    ], true)
+                );
+
+                $activeLeave = ! $isWeekend
+                    ? $empLeaves->first(function ($leave) use ($dateStr): bool {
                         $start = Carbon::parse($leave->start_date)->toDateString();
                         $end = Carbon::parse($leave->end_date)->toDateString();
 
                         return $dateStr >= $start && $dateStr <= $end;
-                    });
+                    })
+                    : null;
 
-                    if ($activeLeave) {
-                        if ($activeLeave->status === LeaveRequest::STATUS_APPROVED) {
-                            $cellStatus = 'LEAVE_APPROVED';
-                            $cellLabel = match ($activeLeave->leave_type) {
-                                LeaveRequest::TYPE_SICK_LEAVE => 'Sakit',
-                                LeaveRequest::TYPE_ANNUAL_LEAVE => 'Cuti',
-                                LeaveRequest::TYPE_DUTY_LEAVE => 'Dinas',
-                                default => 'Izin',
-                            };
-                            $cellColor = 'info';
-                        } else {
-                            $cellStatus = 'LEAVE_PENDING';
-                            $cellLabel = 'Menunggu';
-                            $cellColor = 'warning';
-                        }
-
-                        $posName = $emp->position?->name ?? 'PPNPN';
-                        $dailyAbsences[$dateStr][$posName] = ($dailyAbsences[$dateStr][$posName] ?? 0) + 1;
-                    } elseif (isset($empAttendances[$dateStr])) {
-                        $cellStatus = 'PRESENT';
-                        $cellLabel = 'Hadir';
-                        $cellColor = 'success';
+                if ($activeLeave && ! $hasActualAttendance) {
+                    if ($activeLeave->status === LeaveRequest::STATUS_APPROVED) {
+                        $cellStatus = 'LEAVE_APPROVED';
+                        $cellLabel = match ($activeLeave->leave_type) {
+                            LeaveRequest::TYPE_SICK_LEAVE => 'Sakit',
+                            LeaveRequest::TYPE_ANNUAL_LEAVE => 'Cuti',
+                            LeaveRequest::TYPE_DUTY_LEAVE => 'Dinas',
+                            default => 'Izin',
+                        };
+                        $cellColor = 'info';
+                    } else {
+                        $cellStatus = 'LEAVE_PENDING';
+                        $cellLabel = 'Menunggu';
+                        $cellColor = 'warning';
                     }
+
+                    $posName = $emp->position?->getMasterDisplayName() ?? 'PPNPN';
+                    $dailyAbsences[$dateStr][$posName] = ($dailyAbsences[$dateStr][$posName] ?? 0) + 1;
+                } elseif ($hasActualAttendance) {
+                    $cellStatus = 'PRESENT';
+                    $cellLabel = 'Hadir';
+                    $cellColor = 'success';
+
+                    if ($att->isLateTl() || $att->isPsw()) {
+                        $attendanceState = 'late';
+                    } elseif ($att->isTolerance()) {
+                        $attendanceState = 'tolerance';
+                    } else {
+                        $attendanceState = 'on_time';
+                    }
+
+                    $checkInWib = $att->check_in_at?->timezone('Asia/Jakarta');
+                    $checkOutWib = $att->check_out_at?->timezone('Asia/Jakarta');
+
+                    $checkInShort = $checkInWib?->format('H:i');
+                    $checkOutShort = $checkOutWib
+                        ? $checkOutWib->format('H:i')
+                        : ($checkInWib ? '--:--' : null);
+
+                    $attendanceDetail = [
+                        'employee_name' => $emp->full_name,
+                        'employee_code' => $emp->employee_code,
+                        'position' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
+                        'formatted_date' => Carbon::parse($dateStr, 'Asia/Jakarta')->locale('id')->translatedFormat('l, d F Y'),
+                        'status_label' => $att->getStatusLabel(),
+                        'attendance_state' => $attendanceState,
+                        'check_in_short' => $checkInShort,
+                        'check_out_short' => $checkOutShort,
+                        'check_in_full' => $checkInWib ? $checkInWib->format('H:i:s').' WIB' : '-',
+                        'check_out_full' => $checkOutWib ? $checkOutWib->format('H:i:s').' WIB' : 'Belum Pulang',
+                        'check_in_photo_url' => $resolvePhotoUrl($att->check_in_photo_path),
+                        'check_out_photo_url' => $resolvePhotoUrl($att->check_out_photo_path),
+                        'late_minutes' => (int) $att->late_minutes,
+                        'early_leave_minutes' => (int) $att->early_leave_minutes,
+                        'tl_category' => $att->tl_category,
+                        'check_in_distance' => $att->check_in_distance_meters !== null ? round((float) $att->check_in_distance_meters) : null,
+                        'check_out_distance' => $att->check_out_distance_meters !== null ? round((float) $att->check_out_distance_meters) : null,
+                        'notes' => $att->notes,
+                        'holiday_name' => $d['holidayName'],
+                        'is_national_holiday' => $d['isNationalHoliday'],
+                        'is_collective_leave' => $d['isCollectiveLeave'],
+                    ];
+                } elseif ($isWeekend) {
+                    $cellStatus = 'WEEKEND';
+                    $cellLabel = 'Libur';
+                    $cellColor = 'gray';
+                } elseif ($d['isNationalHoliday']) {
+                    $cellStatus = 'NATIONAL_HOLIDAY';
+                    $cellLabel = $d['holidayName'] ?? 'Libur Nasional';
+                    $cellColor = 'danger';
+                } elseif ($d['isCollectiveLeave']) {
+                    $cellStatus = 'COLLECTIVE_LEAVE';
+                    $cellLabel = $d['holidayName'] ?? 'Cuti Bersama';
+                    $cellColor = 'warning';
                 }
 
                 $empRow['days'][$dateStr] = [
                     'status' => $cellStatus,
                     'label' => $cellLabel,
                     'color' => $cellColor,
+                    'attendance_state' => $attendanceState,
+                    'check_in_short' => $checkInShort,
+                    'check_out_short' => $checkOutShort,
+                    'attendance' => $attendanceDetail,
                 ];
             }
 
@@ -459,8 +543,10 @@ class LeaveRequestService
         return [
             'year' => $year,
             'month' => $month,
-            'month_name' => Carbon::createFromDate($year, $month, 1)->translatedFormat('F Y'),
+            'month_name' => Carbon::createFromDate($year, $month, 1)->locale('id')->translatedFormat('F Y'),
             'days' => $days,
+            'month_holidays' => $calendarMeta['month_holidays'],
+            'calendar_summary' => $calendarMeta['summary'],
             'matrix' => $matrix,
             'conflicts' => $conflicts,
             'total_employees' => $employees->count(),

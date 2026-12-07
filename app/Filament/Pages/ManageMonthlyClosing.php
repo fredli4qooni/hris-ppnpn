@@ -4,12 +4,14 @@ namespace App\Filament\Pages;
 
 use App\Models\Employee;
 use App\Models\MonthlyPeriodClosing;
+use App\Models\OvertimeSetting;
 use App\Models\User;
 use App\Services\MonthlyClosingService;
 use BackedEnum;
 use DomainException;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
@@ -211,6 +213,62 @@ class ManageMonthlyClosing extends Page
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('configure_ppk')
+                ->label('Atur Pejabat Pembuat (PPK)')
+                ->icon(Heroicon::OutlinedUserCircle)
+                ->color('gray')
+                ->modalHeading('Pengaturan Pejabat Pembuat Komitmen (PPK) & SPK')
+                ->modalDescription('Nama, jabatan, NIP pejabat pembuat, dan nomor SPK ini akan tampil otomatis pada dokumen PDF dan Excel Rekapitulasi Penggajian.')
+                ->visible(fn (): bool => $this->canEditSalary())
+                ->fillForm(function (): array {
+                    $settings = OvertimeSetting::current();
+
+                    return [
+                        'ppk_name' => $settings->getPpkName(),
+                        'ppk_title' => $settings->getPpkTitle(),
+                        'ppk_nip' => $settings->getPpkNip(),
+                        'spk_number' => $settings->getSpkNumber(),
+                    ];
+                })
+                ->schema([
+                    TextInput::make('ppk_name')
+                        ->label('Nama Pejabat Pembuat (PPK)')
+                        ->required()
+                        ->maxLength(150)
+                        ->placeholder('Contoh: Pak Dedi'),
+
+                    TextInput::make('ppk_title')
+                        ->label('Jabatan Penandatangan')
+                        ->required()
+                        ->maxLength(150)
+                        ->placeholder('Pejabat Pembuat Komitmen (PPK)'),
+
+                    TextInput::make('ppk_nip')
+                        ->label('NIP Pejabat Pembuat (Opsional)')
+                        ->maxLength(50)
+                        ->placeholder('Contoh: 196908021989121002'),
+
+                    TextInput::make('spk_number')
+                        ->label('Nomor SPK Acuan')
+                        ->required()
+                        ->maxLength(100)
+                        ->placeholder('SPK-20/WPB.08/PPK/2025'),
+                ])
+                ->action(function (array $data): void {
+                    OvertimeSetting::current()->update([
+                        'ppk_name' => trim((string) $data['ppk_name']),
+                        'ppk_title' => trim((string) $data['ppk_title']),
+                        'ppk_nip' => filled($data['ppk_nip'] ?? null) ? trim((string) $data['ppk_nip']) : null,
+                        'spk_number' => trim((string) $data['spk_number']),
+                    ]);
+
+                    Notification::make()
+                        ->title('Pejabat Pembuat (PPK) Disimpan')
+                        ->body('Data penandatangan PDF/Excel Rekapitulasi Penggajian berhasil diperbarui.')
+                        ->success()
+                        ->send();
+                }),
+
             Action::make('export_excel')
                 ->label('Unduh Excel (.csv)')
                 ->icon(Heroicon::OutlinedDocumentArrowDown)

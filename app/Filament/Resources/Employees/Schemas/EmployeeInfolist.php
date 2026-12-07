@@ -80,6 +80,7 @@ class EmployeeInfolist
                         Grid::make(3)->schema([
                             TextEntry::make('position.name')
                                 ->label('Posisi Tugas')
+                                ->formatStateUsing(fn (?string $state, Employee $record): string => $record->position?->getMasterDisplayName() ?? (string) $state)
                                 ->badge()
                                 ->color('primary'),
 

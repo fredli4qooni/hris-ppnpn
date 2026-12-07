@@ -41,7 +41,7 @@
                         <span class="text-[11px] text-gray-500 font-medium block leading-tight">Selamat datang,</span>
                         <h2 class="font-extrabold text-gray-900 text-base truncate leading-snug group-hover:text-[#0058A8] transition">{{ $displayName }}</h2>
                         <p class="text-[11px] text-gray-500 truncate mt-0.5">
-                            {{ $employee?->position?->name ?? 'PPNPN' }} &bull; Kanwil DJPb Prov. Lampung
+                            {{ $employee?->position?->getMasterDisplayName() ?? 'PPNPN' }} &bull; Kanwil DJPb Prov. Lampung
                         </p>
                     </div>
                 </div>
@@ -50,16 +50,35 @@
 
             <!-- Compact Status & Date Pill Bar -->
             <div class="bg-gray-50/90 rounded-2xl border border-gray-100 px-3 py-2 flex items-center justify-between text-[11px]">
-                <div class="flex items-center gap-1.5 font-semibold text-emerald-700">
-                    <span class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>
-                    <span>Aktif Hari Ini</span>
-                </div>
+                @if($todayHoliday)
+                    <div class="flex items-center gap-1.5 font-semibold {{ $todayHoliday['is_national_holiday'] ? 'text-red-700' : 'text-orange-700' }}">
+                        <span class="w-2 h-2 rounded-full {{ $todayHoliday['is_national_holiday'] ? 'bg-red-500' : 'bg-orange-500' }} inline-block"></span>
+                        <span>{{ $todayHoliday['is_national_holiday'] ? 'Libur Nasional' : 'Cuti Bersama' }}</span>
+                    </div>
+                @else
+                    <div class="flex items-center gap-1.5 font-semibold text-emerald-700">
+                        <span class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>
+                        <span>Aktif Hari Ini</span>
+                    </div>
+                @endif
                 <span class="text-gray-300 select-none">|</span>
                 <div class="flex items-center gap-1.5 text-gray-600 font-medium truncate">
                     <svg class="w-3.5 h-3.5 text-gray-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
                     <span class="truncate">{{ $todayFormatted }}</span>
                 </div>
             </div>
+
+            @if($todayHoliday)
+                <div class="rounded-2xl px-3 py-2 border text-[11px] flex items-center justify-between gap-2 {{ $todayHoliday['is_national_holiday'] ? 'bg-red-50/80 border-red-200 text-red-900' : 'bg-orange-50/80 border-orange-200 text-orange-900' }}">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold text-white shrink-0 {{ $todayHoliday['is_national_holiday'] ? 'bg-red-600' : 'bg-orange-500' }}">
+                            {{ $todayHoliday['is_national_holiday'] ? 'LN' : 'CB' }}
+                        </span>
+                        <span class="font-bold truncate">{{ $todayHoliday['name'] }}</span>
+                    </div>
+                    <a href="{{ route('mobile.attendance.history') }}" class="text-[10px] font-bold underline shrink-0">Kalender &rarr;</a>
+                </div>
+            @endif
         </div>
 
         <!-- Contract Expiry Alert Banner (FR-601, FR-603 / US-406) -->

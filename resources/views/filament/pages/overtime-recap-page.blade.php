@@ -32,6 +32,11 @@
             sptplSubmitImmediately: true,
             sptplLoading: false,
             sptplError: null,
+            sptplDragging: false,
+            sptplUploading: false,
+            sptplUploadProgress: 0,
+            sptplFileName: null,
+            sptplFileSizeLabel: null,
             openDayModal(payload) {
                 this.dayModal = payload;
                 this.dayModalTab = (payload.overtime_entries && payload.overtime_entries.length > 0)
@@ -42,9 +47,69 @@
                 if (!url) return;
                 this.photoLightbox = { url, title, subtitle };
             },
+            resetSptplFile() {
+                this.sptplDragging = false;
+                this.sptplUploading = false;
+                this.sptplUploadProgress = 0;
+                this.sptplFileName = null;
+                this.sptplFileSizeLabel = null;
+                if (this.$refs.sptplFileInput) {
+                    this.$refs.sptplFileInput.value = '';
+                }
+                if (this.$wire && typeof this.$wire.clearSptplAttachment === 'function') {
+                    this.$wire.clearSptplAttachment();
+                }
+            },
+            handleSptplFileSelect(file) {
+                if (!file) return;
+                this.sptplError = null;
+                const allowedExt = ['pdf', 'jpg', 'jpeg', 'png'];
+                const ext = (file.name.split('.').pop() || '').toLowerCase();
+                if (!allowedExt.includes(ext)) {
+                    this.sptplError = 'Format lampiran surat harus berupa PDF, JPG, atau PNG.';
+                    return;
+                }
+                if (file.size > 5 * 1024 * 1024) {
+                    this.sptplError = 'Ukuran file lampiran surat maksimal 5 MB.';
+                    return;
+                }
+                this.sptplFileName = file.name;
+                this.sptplFileSizeLabel = file.size >= 1024 * 1024
+                    ? (file.size / (1024 * 1024)).toFixed(2) + ' MB'
+                    : Math.max(1, Math.round(file.size / 1024)) + ' KB';
+                this.sptplUploading = true;
+                this.sptplUploadProgress = 10;
+
+                this.$wire.upload(
+                    'sptplAttachment',
+                    file,
+                    () => {
+                        this.sptplUploading = false;
+                        this.sptplUploadProgress = 100;
+                    },
+                    () => {
+                        this.sptplUploading = false;
+                        this.sptplUploadProgress = 0;
+                        this.sptplFileName = null;
+                        this.sptplFileSizeLabel = null;
+                        this.sptplError = 'Gagal mengunggah file surat. Pastikan format PDF/JPG/PNG maksimal 5 MB.';
+                    },
+                    (event) => {
+                        this.sptplUploadProgress = event.detail.progress || 0;
+                    }
+                );
+            },
+            handleSptplDrop(event) {
+                this.sptplDragging = false;
+                const file = event.dataTransfer?.files?.[0];
+                if (file) {
+                    this.handleSptplFileSelect(file);
+                }
+            },
             openCreateSptpl(payload) {
                 this.sptplError = null;
                 this.sptplLoading = false;
+                this.resetSptplFile();
                 this.sptplStartTime = payload.suggested_overtime_start || '17:00';
                 this.sptplEndTime = payload.suggested_overtime_end || '19:00';
                 const checkOutNote = payload.check_out ? ' (presensi pulang ' + payload.check_out + ' WIB)' : '';
@@ -64,6 +129,10 @@
             },
             async submitSptplFromAttendance() {
                 if (!this.sptplModal || !this.sptplModal.attendance_id) return;
+                if (this.sptplUploading) {
+                    this.sptplError = 'Tunggu hingga proses unggah surat selesai.';
+                    return;
+                }
                 this.sptplError = null;
                 if (!this.sptplDescription || this.sptplDescription.trim().length < 5) {
                     this.sptplError = 'Uraian kegiatan lembur minimal 5 karakter.';
@@ -79,6 +148,12 @@
                         this.sptplSubmitImmediately
                     );
                     if (res && res.ok) {
+                        this.sptplFileName = null;
+                        this.sptplFileSizeLabel = null;
+                        this.sptplUploadProgress = 0;
+                        if (this.$refs.sptplFileInput) {
+                            this.$refs.sptplFileInput.value = '';
+                        }
                         this.sptplModal = null;
                         this.detailModal = null;
                         this.dayModal = null;
@@ -213,13 +288,13 @@
 
             {{-- Compact Color Legend Bar --}}
             <div class="px-4 py-2 bg-[#F4F8FD] border-b border-[#D5E0EC] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-700">
-                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-red-100 border border-red-400 shrink-0"></span>Tanggal Merah / Libur Nasional (LN)</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-200 border border-emerald-500 shrink-0"></span>Hijau &mdash; Ada Surat (SPTPL)</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-blue-200 border border-blue-500 shrink-0"></span>Biru &mdash; Surat Diterbitkan Admin atas Penilaian Kinerja</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-yellow-200 border border-yellow-500 shrink-0"></span>Kuning &mdash; Tanpa Surat</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-red-100 border border-red-400 shrink-0"></span>Libur Nasional (LN)</span>
                 <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-orange-100 border border-orange-400 shrink-0"></span>Cuti Bersama (CB)</span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-rose-50 border border-rose-300 shrink-0"></span>Akhir Pekan (Sabtu &amp; Minggu)</span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-100 border border-emerald-400 shrink-0"></span>Ada Surat (SPTPL)</span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-100 border border-amber-400 shrink-0"></span>Lembur Tanpa Surat / Inisiatif</span>
                 <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-indigo-100 border border-indigo-400 shrink-0"></span>SPTPL Menunggu Persetujuan</span>
-                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-sky-100 border border-sky-300 shrink-0"></span>Hadir Presensi (IN/OUT &amp; Foto)</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-emerald-50 border border-emerald-400 shrink-0"></span>Hadir (Preview IN/OUT &amp; Foto)</span>
             </div>
 
             {{-- Matrix Table 1..31 --}}
@@ -243,7 +318,7 @@
                                     $tooltip = sprintf('%s, %02d %s %d — %s (%d presensi, %d lembur)', $dayMeta['day_name'], $d, $recap['month_name'], $selectedYear, $dayMeta['day_label'], $dayMeta['attendance_employee_count'], $dayMeta['overtime_employee_count']);
                                 @endphp
                                 <th
-                                    class="p-0 text-center min-w-[38px] border-l border-gray-100 transition {{ $thClass }} {{ $isToday ? 'ring-2 ring-inset ring-[#0058A8]' : '' }}"
+                                    class="p-0 text-center min-w-[50px] border-l border-gray-100 transition {{ $thClass }} {{ $isToday ? 'ring-2 ring-inset ring-[#0058A8]' : '' }}"
                                     title="{{ $tooltip }}"
                                 >
                                     <button
@@ -323,16 +398,24 @@
                                         $hasPhotos = ! empty($cell['attendance_check_in_photo']) || ! empty($cell['attendance_check_out_photo']);
                                         $isInteractive = $hasOvertime || $hasAttendance || $pendingReq !== null;
 
+                                        $attendanceState = $cell['attendance_state'] ?? null;
                                         $cellBg = match (true) {
-                                            $cell['status'] === 'WITH_LETTER' => 'bg-emerald-100 text-emerald-900 font-bold hover:bg-emerald-200 cursor-pointer',
-                                            $cell['status'] === 'PARTIAL' => 'bg-blue-100 text-blue-900 font-bold hover:bg-blue-200 cursor-pointer',
+                                            $cell['status'] === 'ADMIN_ISSUED' => 'bg-blue-200 text-blue-950 font-bold hover:bg-blue-300 cursor-pointer',
+                                            $cell['status'] === 'WITH_LETTER' || $cell['status'] === 'PARTIAL' => 'bg-emerald-200 text-emerald-950 font-bold hover:bg-emerald-300 cursor-pointer',
                                             $pendingReq !== null => 'bg-indigo-100 text-indigo-900 font-bold hover:bg-indigo-200 cursor-pointer',
-                                            $cell['status'] === 'WITHOUT_LETTER' => 'bg-amber-100 text-amber-900 font-bold hover:bg-amber-200 cursor-pointer',
-                                            $hasAttendance => 'bg-sky-50/80 text-sky-700 hover:bg-sky-100 cursor-pointer',
+                                            $cell['status'] === 'WITHOUT_LETTER' => 'bg-yellow-200 text-yellow-950 font-bold hover:bg-yellow-300 cursor-pointer',
+                                            $hasAttendance && $attendanceState === 'late' => 'bg-rose-50/90 text-rose-700 hover:bg-rose-100 cursor-pointer',
+                                            $hasAttendance && $attendanceState === 'tolerance' => 'bg-amber-50/90 text-amber-800 hover:bg-amber-100 cursor-pointer',
+                                            $hasAttendance => 'bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100 cursor-pointer',
                                             $dayMeta['is_national_holiday'] => 'bg-red-50/70 text-red-300',
                                             $dayMeta['is_collective_leave'] => 'bg-orange-50/60 text-orange-300',
                                             $dayMeta['is_weekend'] => 'bg-rose-50/40 text-gray-300',
                                             default => 'text-gray-300',
+                                        };
+                                        $inTimeColor = match ($attendanceState) {
+                                            'late' => 'text-rose-700',
+                                            'tolerance' => 'text-amber-700',
+                                            default => 'text-emerald-700',
                                         };
 
                                         $cellTooltip = sprintf('%s, %02d %s %d — %s', $dayMeta['day_name'], $d, $recap['month_name'], $selectedYear, $dayMeta['day_label']);
@@ -384,20 +467,34 @@
                                                 ]) }}"
                                             >
                                                 @if($hasOvertime)
-                                                    <span class="leading-none">{{ (float) $cell['total_hours'] }}</span>
-                                                    @if($pendingReq !== null)
+                                                    <span class="text-[11px] font-extrabold leading-none">{{ (float) $cell['total_hours'] }}j</span>
+                                                    @if($cell['attendance_check_in'])
+                                                        <span class="text-[8px] font-semibold leading-tight opacity-85">
+                                                            {{ $cell['attendance_check_in'] }}
+                                                        </span>
+                                                        <span class="text-[8px] font-medium leading-tight opacity-70">
+                                                            {{ $cell['attendance_check_out'] ?? '--:--' }}
+                                                        </span>
+                                                    @elseif($pendingReq !== null)
                                                         <span class="text-[7px] font-extrabold leading-none text-indigo-700">PROSES</span>
-                                                    @elseif($hasPhotos)
-                                                        <span class="w-1.5 h-1.5 rounded-full bg-current opacity-65"></span>
                                                     @endif
                                                 @elseif($pendingReq !== null)
                                                     <span class="text-[8px] font-extrabold leading-none text-indigo-800">SPTPL</span>
-                                                    <span class="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                                                @else
-                                                    <span class="text-[10px] font-bold leading-none">{{ $cell['attendance_check_in'] ? '✓' : '•' }}</span>
-                                                    @if($hasPhotos)
-                                                        <span class="w-1.5 h-1.5 rounded-full bg-sky-500"></span>
+                                                    @if($cell['attendance_check_in'])
+                                                        <span class="text-[8px] font-semibold leading-tight text-indigo-900">{{ $cell['attendance_check_in'] }}</span>
+                                                        <span class="text-[8px] font-medium leading-tight text-indigo-700/80">{{ $cell['attendance_check_out'] ?? '--:--' }}</span>
+                                                    @else
+                                                        <span class="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
                                                     @endif
+                                                @elseif($cell['attendance_check_in'])
+                                                    <span class="text-[9.5px] font-extrabold leading-tight {{ $inTimeColor }}">
+                                                        {{ $cell['attendance_check_in'] }}
+                                                    </span>
+                                                    <span class="text-[8.5px] font-medium leading-tight text-slate-500">
+                                                        {{ $cell['attendance_check_out'] ?? '--:--' }}
+                                                    </span>
+                                                @else
+                                                    <span class="text-[10px] font-bold leading-none">•</span>
                                                 @endif
                                             </button>
                                         @else
@@ -871,7 +968,7 @@
             class="fixed inset-0 z-[55] flex items-center justify-center bg-black/60 p-4"
             @click.self="if (!sptplLoading) sptplModal = null"
         >
-            <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-3.5 text-xs">
+            <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-5 space-y-3.5 text-xs">
                 <div class="flex items-start justify-between gap-2 border-b border-gray-100 pb-2.5">
                     <div>
                         <h4 class="font-extrabold text-gray-900 text-sm">Buatkan Surat Lembur (SPTPL)</h4>
@@ -930,6 +1027,79 @@
                     ></textarea>
                 </div>
 
+                {{-- Drag & Drop Upload Surat Lembur (PDF / JPG / PNG) --}}
+                <div class="space-y-1.5">
+                    <label class="block text-[11px] font-bold text-gray-700">
+                        Unggah Surat Lembur / Lampiran <span class="text-gray-400 font-normal">(Opsional &bull; PDF, JPG, PNG maks. 5 MB)</span>
+                    </label>
+
+                    <input
+                        type="file"
+                        x-ref="sptplFileInput"
+                        accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                        class="hidden"
+                        @change="if ($event.target.files[0]) handleSptplFileSelect($event.target.files[0])"
+                    >
+
+                    <div
+                        x-show="!sptplFileName"
+                        @click="$refs.sptplFileInput.click()"
+                        @dragover.prevent="sptplDragging = true"
+                        @dragleave.prevent="sptplDragging = false"
+                        @drop.prevent="handleSptplDrop($event)"
+                        :class="sptplDragging ? 'border-[#0058A8] bg-blue-50/80 ring-2 ring-[#0058A8]/20' : 'border-gray-300 bg-gray-50/60 hover:border-[#0058A8]/60 hover:bg-blue-50/30'"
+                        class="rounded-xl border-2 border-dashed px-4 py-4 text-center transition cursor-pointer select-none"
+                    >
+                        <div class="flex flex-col items-center justify-center gap-1">
+                            <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path>
+                            </svg>
+                            <p class="text-xs text-gray-600">
+                                Drag &amp; Drop your files or <span class="font-bold text-[#0058A8] underline">Browse</span>
+                            </p>
+                            <p class="text-[10px] text-gray-400">
+                                Seret file surat (PDF / Scan JPG / PNG) ke kotak ini
+                            </p>
+                        </div>
+                    </div>
+
+                    <div
+                        x-show="sptplFileName"
+                        x-cloak
+                        class="rounded-xl border border-blue-200 bg-blue-50/60 px-3 py-2.5 space-y-1.5"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="w-7 h-7 rounded-lg bg-[#0058A8] text-white flex items-center justify-center shrink-0">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
+                                    </svg>
+                                </span>
+                                <div class="min-w-0">
+                                    <p class="text-[11px] font-bold text-gray-900 truncate" x-text="sptplFileName"></p>
+                                    <p class="text-[10px] text-gray-500">
+                                        <span x-text="sptplFileSizeLabel"></span>
+                                        <span x-show="sptplUploading" class="text-[#0058A8] font-semibold"> &bull; Mengunggah (<span x-text="sptplUploadProgress"></span>%)...</span>
+                                        <span x-show="!sptplUploading" class="text-emerald-700 font-semibold"> &bull; Siap dilampirkan</span>
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                @click="resetSptplFile()"
+                                :disabled="sptplUploading || sptplLoading"
+                                class="text-gray-400 hover:text-rose-600 font-bold px-1.5 py-0.5 rounded-lg cursor-pointer disabled:opacity-40"
+                                title="Hapus file"
+                            >
+                                ✕
+                            </button>
+                        </div>
+                        <div x-show="sptplUploading" class="w-full h-1.5 bg-blue-100 rounded-full overflow-hidden">
+                            <div class="h-full bg-[#0058A8] transition-all duration-150" :style="'width: ' + sptplUploadProgress + '%'"></div>
+                        </div>
+                    </div>
+                </div>
+
                 {{-- Submit Immediately Option --}}
                 <label class="flex items-start gap-2 p-2.5 rounded-xl bg-gray-50 border border-gray-200 cursor-pointer">
                     <input type="checkbox" x-model="sptplSubmitImmediately" class="mt-0.5 rounded border-gray-300 text-[#0058A8] focus:ring-[#0058A8]">
@@ -950,10 +1120,11 @@
                     <button
                         type="button"
                         @click="submitSptplFromAttendance()"
-                        :disabled="sptplLoading"
+                        :disabled="sptplLoading || sptplUploading"
                         class="px-4 py-2 rounded-xl bg-[#0058A8] hover:bg-blue-800 text-white font-bold shadow-xs cursor-pointer disabled:opacity-50"
                     >
-                        <span x-show="!sptplLoading" x-text="sptplSubmitImmediately ? 'Buat & Ajukan SPTPL' : 'Simpan Draf SPTPL'"></span>
+                        <span x-show="!sptplLoading && !sptplUploading" x-text="sptplSubmitImmediately ? 'Buat & Ajukan SPTPL' : 'Simpan Draf SPTPL'"></span>
+                        <span x-show="sptplUploading">Mengunggah Surat...</span>
                         <span x-show="sptplLoading">Memproses...</span>
                     </button>
                 </div>
