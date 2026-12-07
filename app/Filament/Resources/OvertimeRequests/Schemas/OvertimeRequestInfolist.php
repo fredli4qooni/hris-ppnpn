@@ -10,6 +10,7 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Storage;
 
 class OvertimeRequestInfolist
@@ -81,7 +82,16 @@ class OvertimeRequestInfolist
                         TextEntry::make('attachment_url')
                             ->label('Lampiran Surat (PDF / Gambar)')
                             ->state(fn (OvertimeRequest $record): string => $record->attachment_pdf_path ? 'Buka Lampiran Surat' : '-')
-                            ->url(fn (OvertimeRequest $record): ?string => $record->attachment_pdf_path ? Storage::disk('public')->url($record->attachment_pdf_path) : null, shouldOpenInNewTab: true),
+                            ->url(function (OvertimeRequest $record): ?string {
+                                if (! $record->attachment_pdf_path) {
+                                    return null;
+                                }
+
+                                /** @var FilesystemAdapter $disk */
+                                $disk = Storage::disk('public');
+
+                                return $disk->url($record->attachment_pdf_path);
+                            }, shouldOpenInNewTab: true),
                     ]),
 
                 Section::make('Daftar Pegawai & Waktu Lembur')
