@@ -172,19 +172,26 @@ class MonthlyClosingSalaryTest extends TestCase
         );
     }
 
-    public function test_locked_period_hides_edit_salary_controls_and_open_period_displays_them(): void
+    public function test_closing_page_displays_only_non_financial_tl_percentages_and_period_lock_status(): void
     {
         $this->actingAs($this->admin)
             ->get('/admin/manage-monthly-closing?year=2026&month=12')
             ->assertOk()
-            ->assertSee('Edit Gaji Pokok Periode');
+            ->assertSee('TERBUKA (DRAF BERJALAN)')
+            ->assertSee('Akumulasi 1 (% TL)')
+            ->assertDontSee('Gaji Pokok')
+            ->assertDontSee('Honor Bersih')
+            ->assertDontSee('Rp ');
 
         $this->closingService->closePeriod(2026, 12, $this->admin);
 
         $this->actingAs($this->admin)
             ->get('/admin/manage-monthly-closing?year=2026&month=12')
             ->assertOk()
-            ->assertDontSee('Edit Gaji Pokok Periode');
+            ->assertSee('TERKUNCI (READ ONLY)')
+            ->assertDontSee('Gaji Pokok')
+            ->assertDontSee('Honor Bersih')
+            ->assertDontSee('Rp ');
 
         $this->assertSame(1, EmployeeMonthlySalary::where('employee_id', $this->employee->id)->where('period_year', 2026)->where('period_month', 12)->count());
     }

@@ -8,9 +8,42 @@
         $items = $recap['items'];
         $totals = $recap['totals'];
         $masterOrder = $recap['master_order'];
+        $attendanceRecapRows = $recap['attendance_recap_rows'] ?? [];
+        $potentialOvertimeRows = $recap['potential_overtime_rows'] ?? [];
+
+        $displayedAttendanceRecapRows = match ($selectedFilter) {
+            'potential' => $potentialOvertimeRows,
+            'with_letter' => array_values(array_filter(
+                $attendanceRecapRows,
+                fn (array $row): bool => $row['hours_with_letter'] > 0
+            )),
+            default => $attendanceRecapRows,
+        };
+
+        $selectableAttendanceIds = array_values(array_map(
+            fn (array $row): int => (int) $row['attendance_id'],
+            array_filter(
+                $displayedAttendanceRecapRows,
+                fn (array $row): bool => (bool) ($row['can_select_for_sptpl'] ?? false)
+            )
+        ));
+
+        $filteredItems = match ($selectedFilter) {
+            'potential' => array_values(array_filter(
+                $items,
+                fn (array $row): bool => (int) $row['hours_without_letter'] > 0
+            )),
+            'with_letter' => array_values(array_filter(
+                $items,
+                fn (array $row): bool => (bool) $row['has_overtime_letter']
+            )),
+            default => $items,
+        };
+
         $allEmployees = $this->getEmployeeOptions();
         $yearOptions = $this->getYearOptions();
         $canCreateSptpl = $this->canCreateSptpl();
+        $canApproveDirectly = $this->canApproveDirectly();
         $isPeriodLocked = $this->isPeriodLocked();
         $sptplBaseViewUrl = \App\Filament\Resources\OvertimeRequests\OvertimeRequestResource::getUrl('index');
 
@@ -30,6 +63,7 @@
             sptplEndTime: '19:00',
             sptplDescription: '',
             sptplSubmitImmediately: true,
+            sptplApproveImmediately: false,
             sptplLoading: false,
             sptplError: null,
             sptplDragging: false,
@@ -37,6 +71,69 @@
             sptplUploadProgress: 0,
             sptplFileName: null,
             sptplFileSizeLabel: null,
+            selectableIds: {{ json_encode($selectableAttendanceIds) }},
+            selectedAttendanceIds: [],
+            batchModalOpen: false,
+            batchDescription: 'Penetapan Surat Tugas Lembur (SPTPL) berdasarkan rekap presensi masuk dan pulang pegawai',
+            batchSubmitImmediately: true,
+            batchApproveImmediately: false,
+            batchLoading: false,
+            batchError: null,
+            toggleSelectAttendance(id, checked) {
+                id = Number(id);
+                if (checked) {
+                    if (!this.selectedAttendanceIds.includes(id)) {
+                        this.selectedAttendanceIds.push(id);
+                    }
+                } else {
+                    this.selectedAttendanceIds = this.selectedAttendanceIds.filter(item => item !== id);
+                }
+            },
+            toggleSelectAllPotential(checked) {
+                this.selectedAttendanceIds = checked ? [...this.selectableIds] : [];
+            },
+            openBatchSptpl() {
+                if (this.selectedAttendanceIds.length === 0) return;
+                this.batchError = null;
+                this.batchLoading = false;
+                this.resetSptplFile();
+                this.batchDescription = 'Penetapan Surat Tugas Lembur (SPTPL) berdasarkan rekap presensi masuk dan pulang pegawai';
+                this.batchSubmitImmediately = true;
+                this.batchApproveImmediately = false;
+                this.batchModalOpen = true;
+            },
+            async submitBatchSptpl() {
+                if (this.selectedAttendanceIds.length === 0) return;
+                if (this.sptplUploading) {
+                    this.batchError = 'Tunggu hingga proses unggah surat selesai.';
+                    return;
+                }
+                this.batchError = null;
+                if (!this.batchDescription || this.batchDescription.trim().length < 5) {
+                    this.batchError = 'Uraian kegiatan lembur minimal 5 karakter.';
+                    return;
+                }
+                this.batchLoading = true;
+                try {
+                    const res = await this.$wire.createBatchSptplFromAttendances(
+                        this.selectedAttendanceIds,
+                        this.batchDescription.trim(),
+                        this.batchSubmitImmediately || this.batchApproveImmediately,
+                        this.batchApproveImmediately
+                    );
+                    if (res && res.ok) {
+                        this.selectedAttendanceIds = [];
+                        this.batchModalOpen = false;
+                        this.resetSptplFile();
+                    } else {
+                        this.batchError = (res && res.message) ? res.message : 'Gagal menerbitkan SPTPL terpilih.';
+                    }
+                } catch (e) {
+                    this.batchError = 'Terjadi kendala saat menerbitkan SPTPL massal.';
+                } finally {
+                    this.batchLoading = false;
+                }
+            },
             openDayModal(payload) {
                 this.dayModal = payload;
                 this.dayModalTab = (payload.overtime_entries && payload.overtime_entries.length > 0)
@@ -55,6 +152,9 @@
                 this.sptplFileSizeLabel = null;
                 if (this.$refs.sptplFileInput) {
                     this.$refs.sptplFileInput.value = '';
+                }
+                if (this.$refs.batchSptplFileInput) {
+                    this.$refs.batchSptplFileInput.value = '';
                 }
                 if (this.$wire && typeof this.$wire.clearSptplAttachment === 'function') {
                     this.$wire.clearSptplAttachment();
@@ -113,8 +213,11 @@
                 this.sptplStartTime = payload.suggested_overtime_start || '17:00';
                 this.sptplEndTime = payload.suggested_overtime_end || '19:00';
                 const checkOutNote = payload.check_out ? ' (presensi pulang ' + payload.check_out + ' WIB)' : '';
-                this.sptplDescription = 'Pelaksanaan lembur inisiatif penyelesaian tugas operasional' + checkOutNote;
+                this.sptplDescription = (payload.user_report_description && payload.user_report_description.trim().length >= 5)
+                    ? payload.user_report_description.trim()
+                    : ('Pelaksanaan lembur inisiatif penyelesaian tugas operasional' + checkOutNote);
                 this.sptplSubmitImmediately = true;
+                this.sptplApproveImmediately = false;
                 this.sptplModal = payload;
             },
             computedSptplDuration() {
@@ -123,9 +226,9 @@
                 const [eh, em] = this.sptplEndTime.split(':').map(Number);
                 const diff = ((eh * 60) + em) - ((sh * 60) + sm);
                 if (isNaN(diff) || diff <= 0) return 'Jam selesai harus lebih akhir dari jam mulai';
+                if (diff < 60) return 'Minimal 1 Jam penuh (kelipatan 1 jam)';
                 const hrs = Math.floor(diff / 60);
-                const mins = diff % 60;
-                return mins === 0 ? hrs + ' Jam' : hrs + ' Jam ' + mins + ' Menit';
+                return hrs + ' Jam (kelipatan 1 jam)';
             },
             async submitSptplFromAttendance() {
                 if (!this.sptplModal || !this.sptplModal.attendance_id) return;
@@ -134,6 +237,13 @@
                     return;
                 }
                 this.sptplError = null;
+                const [sh, sm] = (this.sptplStartTime || '00:00').split(':').map(Number);
+                const [eh, em] = (this.sptplEndTime || '00:00').split(':').map(Number);
+                const diff = ((eh * 60) + em) - ((sh * 60) + sm);
+                if (isNaN(diff) || diff < 60) {
+                    this.sptplError = 'Durasi lembur minimal 1 jam penuh (kelipatan 1 jam).';
+                    return;
+                }
                 if (!this.sptplDescription || this.sptplDescription.trim().length < 5) {
                     this.sptplError = 'Uraian kegiatan lembur minimal 5 karakter.';
                     return;
@@ -145,7 +255,8 @@
                         this.sptplStartTime,
                         this.sptplEndTime,
                         this.sptplDescription.trim(),
-                        this.sptplSubmitImmediately
+                        this.sptplSubmitImmediately || this.sptplApproveImmediately,
+                        this.sptplApproveImmediately
                     );
                     if (res && res.ok) {
                         this.sptplFileName = null;
@@ -167,7 +278,7 @@
                 }
             }
         }"
-        @keydown.escape.window="if (photoLightbox) { photoLightbox = null } else if (sptplModal) { sptplModal = null } else if (detailModal) { detailModal = null } else if (dayModal) { dayModal = null }"
+        @keydown.escape.window="if (photoLightbox) { photoLightbox = null } else if (batchModalOpen) { if (!batchLoading) batchModalOpen = false } else if (sptplModal) { sptplModal = null } else if (detailModal) { detailModal = null } else if (dayModal) { dayModal = null }"
     >
         {{-- Filter Bar --}}
         <div class="bg-white border border-gray-200 rounded-2xl p-4 shadow-xs">
@@ -176,7 +287,7 @@
                     <span class="text-xs font-bold text-gray-700 uppercase tracking-wider">Periode:</span>
 
                     <a
-                        href="{{ route('filament.admin.pages.overtime-recap-page', array_filter(['year' => $prevMonthDate->year, 'month' => $prevMonthDate->month, 'employee_id' => $selectedEmployeeId])) }}"
+                        href="{{ route('filament.admin.pages.overtime-recap-page', array_filter(['year' => $prevMonthDate->year, 'month' => $prevMonthDate->month, 'employee_id' => $selectedEmployeeId, 'filter' => $selectedFilter !== 'all' ? $selectedFilter : null])) }}"
                         class="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold"
                         title="Bulan Sebelumnya"
                     >
@@ -196,7 +307,7 @@
                     </select>
 
                     <a
-                        href="{{ route('filament.admin.pages.overtime-recap-page', array_filter(['year' => $nextMonthDate->year, 'month' => $nextMonthDate->month, 'employee_id' => $selectedEmployeeId])) }}"
+                        href="{{ route('filament.admin.pages.overtime-recap-page', array_filter(['year' => $nextMonthDate->year, 'month' => $nextMonthDate->month, 'employee_id' => $selectedEmployeeId, 'filter' => $selectedFilter !== 'all' ? $selectedFilter : null])) }}"
                         class="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-700 text-xs font-bold"
                         title="Bulan Berikutnya"
                     >
@@ -210,6 +321,13 @@
                                 {{ $empOpt->full_name }} ({{ $empOpt->employee_code }})
                             </option>
                         @endforeach
+                    </select>
+
+                    <span class="text-xs font-bold text-gray-700 uppercase tracking-wider pl-1">Tampilan:</span>
+                    <select name="filter" onchange="this.form.submit()" class="rounded-xl border border-[#0058A8]/40 bg-blue-50/70 px-3 py-1.5 text-xs font-bold text-[#0B2A4A]">
+                        <option value="all" {{ $selectedFilter === 'all' ? 'selected' : '' }}>Semua Data Presensi &amp; Lembur</option>
+                        <option value="potential" {{ $selectedFilter === 'potential' ? 'selected' : '' }}>Berpotensi Lembur ({{ $totals['potential_overtime_count'] }})</option>
+                        <option value="with_letter" {{ $selectedFilter === 'with_letter' ? 'selected' : '' }}>Sudah Ada Surat (SPTPL)</option>
                     </select>
                 </div>
 
@@ -237,7 +355,7 @@
             </form>
         </div>
 
-        {{-- Summary Cards (Waktu/Jam & Status Surat Saja) --}}
+        {{-- Summary Cards (Waktu/Jam Kelipatan 1 Jam & Potensi Lembur) --}}
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div class="bg-gradient-to-br from-white to-slate-50/90 p-4 rounded-2xl border border-[#D5E0EC] border-t-4 border-t-[#0B2A4A] shadow-sm">
                 <span class="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">Personil Lembur</span>
@@ -249,13 +367,20 @@
             </div>
             <div class="bg-gradient-to-br from-white to-emerald-50/80 p-4 rounded-2xl border border-emerald-200/80 border-t-4 border-t-emerald-600 shadow-sm">
                 <span class="text-[10px] font-bold text-emerald-700 uppercase tracking-wider block">Jam Dengan Surat (Jenis A)</span>
-                <div class="text-xl font-extrabold font-mono text-emerald-700 mt-1">{{ number_format($totals['total_hours_with_letter'], 2, ',', '.') }} <span class="text-xs font-normal">Jam</span></div>
+                <div class="text-xl font-extrabold font-mono text-emerald-700 mt-1">{{ (int) $totals['total_hours_with_letter'] }} <span class="text-xs font-normal">Jam</span></div>
             </div>
             <div class="bg-gradient-to-br from-white to-amber-50/80 p-4 rounded-2xl border border-amber-200/80 border-t-4 border-t-[#F8B810] shadow-sm">
-                <span class="text-[10px] font-bold text-amber-700 uppercase tracking-wider block">Jam Tanpa Surat (Jenis B)</span>
-                <div class="text-xl font-extrabold font-mono text-amber-700 mt-1">{{ number_format($totals['total_hours_without_letter'], 2, ',', '.') }} <span class="text-xs font-normal">Jam</span></div>
+                <div class="flex items-center justify-between gap-1">
+                    <span class="text-[10px] font-bold text-amber-700 uppercase tracking-wider block">Berpotensi / Tanpa Surat</span>
+                    <span class="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-yellow-100 text-yellow-900">{{ $totals['potential_overtime_count'] }} Hari</span>
+                </div>
+                <div class="text-xl font-extrabold font-mono text-amber-700 mt-1">{{ (int) $totals['total_hours_without_letter'] }} <span class="text-xs font-normal">Jam</span></div>
             </div>
         </div>
+
+        @if($selectedFilter === 'potential')
+            @include('filament.pages.partials.overtime-attendance-recap-table')
+        @endif
 
         {{-- Unified Matrix 1..31 with Indonesian National Calendar, Attendance IN/OUT, Photos & Instant SPTPL Creation --}}
         <div class="bg-white border border-[#D5E0EC] rounded-2xl shadow-sm overflow-hidden">
@@ -359,7 +484,7 @@
                     </thead>
                     <tbody class="divide-y divide-gray-100">
                         @php $rowNo = 1; @endphp
-                        @forelse($items as $row)
+                        @forelse($filteredItems as $row)
                             @php
                                 $nameParts = preg_split('/\s+/', trim((string) $row['name'])) ?: [(string) $row['name']];
                                 $initials = count($nameParts) >= 2
@@ -467,7 +592,7 @@
                                                 ]) }}"
                                             >
                                                 @if($hasOvertime)
-                                                    <span class="text-[11px] font-extrabold leading-none">{{ (float) $cell['total_hours'] }}j</span>
+                                                    <span class="text-[11px] font-extrabold leading-none">{{ (int) $cell['total_hours'] }}j</span>
                                                     @if($cell['attendance_check_in'])
                                                         <span class="text-[8px] font-semibold leading-tight opacity-85">
                                                             {{ $cell['attendance_check_in'] }}
@@ -502,10 +627,10 @@
                                         @endif
                                     </td>
                                 @endfor
-                                <td class="py-2 px-2 text-right font-mono font-semibold">{{ (float) $row['workday_hours'] }} j</td>
-                                <td class="py-2 px-2 text-right font-mono font-semibold">{{ (float) $row['holiday_hours'] }} j</td>
-                                <td class="py-2 px-2 text-right font-mono font-bold text-emerald-700">{{ (float) $row['hours_with_letter'] }} j</td>
-                                <td class="py-2 px-2 text-right font-mono font-bold text-amber-700">{{ (float) $row['hours_without_letter'] }} j</td>
+                                <td class="py-2 px-2 text-right font-mono font-semibold">{{ (int) $row['workday_hours'] }} j</td>
+                                <td class="py-2 px-2 text-right font-mono font-semibold">{{ (int) $row['holiday_hours'] }} j</td>
+                                <td class="py-2 px-2 text-right font-mono font-bold text-emerald-700">{{ (int) $row['hours_with_letter'] }} j</td>
+                                <td class="py-2 px-2 text-right font-mono font-bold text-amber-700">{{ (int) $row['hours_without_letter'] }} j</td>
                                 <td class="py-2 px-3 whitespace-nowrap">
                                     @if($row['has_overtime_letter'])
                                         <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -580,6 +705,113 @@
                         Tidak ada Hari Libur Nasional maupun Cuti Bersama pada bulan {{ $recap['month_name'] }} {{ $selectedYear }} (hanya libur akhir pekan Sabtu &amp; Minggu).
                     </p>
                 @endif
+            </div>
+        </div>
+
+        @if($selectedFilter !== 'potential')
+            @include('filament.pages.partials.overtime-attendance-recap-table')
+        @endif
+
+        {{-- Interactive Batch Modal: Create SPTPLs for Selected Potential Overtime Employees --}}
+        <div
+            x-show="batchModalOpen"
+            x-cloak
+            style="display: none;"
+            class="fixed inset-0 z-[56] flex items-center justify-center bg-black/60 p-4"
+            @click.self="if (!batchLoading) batchModalOpen = false"
+        >
+            <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-5 space-y-3.5 text-xs">
+                <div class="flex items-start justify-between gap-2 border-b border-gray-100 pb-2.5">
+                    <div>
+                        <h4 class="font-extrabold text-gray-900 text-sm">Terbitkan SPTPL Terpilih</h4>
+                        <p class="text-[11px] text-gray-500 mt-0.5">
+                            Konversi <strong class="text-[#0058A8]" x-text="selectedAttendanceIds.length"></strong> data pegawai berpotensi lembur (kelipatan 1 jam penuh)
+                        </p>
+                    </div>
+                    <button type="button" @click="if (!batchLoading) batchModalOpen = false" class="text-gray-400 hover:text-gray-700 font-bold cursor-pointer">✕</button>
+                </div>
+
+                <div x-show="batchError" class="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-2.5 text-[11px] font-semibold" x-text="batchError"></div>
+
+                <div>
+                    <label class="block text-[11px] font-bold text-gray-700 mb-1">Uraian Kegiatan Lembur <span class="text-rose-500">*</span></label>
+                    <textarea
+                        rows="3"
+                        x-model="batchDescription"
+                        placeholder="Tuliskan uraian kegiatan lembur..."
+                        class="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs focus:border-[#0058A8] focus:ring-[#0058A8]"
+                    ></textarea>
+                </div>
+
+                <div class="space-y-1.5">
+                    <label class="block text-[11px] font-bold text-gray-700">
+                        Unggah Surat Lembur / Lampiran <span class="text-gray-400 font-normal">(Opsional &bull; PDF, JPG, PNG maks. 5 MB)</span>
+                    </label>
+                    <input
+                        type="file"
+                        x-ref="batchSptplFileInput"
+                        accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                        class="hidden"
+                        @change="if ($event.target.files[0]) handleSptplFileSelect($event.target.files[0])"
+                    >
+                    <div
+                        x-show="!sptplFileName"
+                        @click="$refs.batchSptplFileInput.click()"
+                        @dragover.prevent="sptplDragging = true"
+                        @dragleave.prevent="sptplDragging = false"
+                        @drop.prevent="handleSptplDrop($event)"
+                        :class="sptplDragging ? 'border-[#0058A8] bg-blue-50/80 ring-2 ring-[#0058A8]/20' : 'border-gray-300 bg-gray-50/60 hover:border-[#0058A8]/60 hover:bg-blue-50/30'"
+                        class="rounded-xl border-2 border-dashed px-4 py-4 text-center transition cursor-pointer select-none"
+                    >
+                        <p class="text-xs text-gray-600">
+                            Drag &amp; Drop your files or <span class="font-bold text-[#0058A8] underline">Browse</span>
+                        </p>
+                    </div>
+                    <div x-show="sptplFileName" x-cloak class="rounded-xl border border-blue-200 bg-blue-50/60 px-3 py-2 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                            <p class="text-[11px] font-bold text-gray-900 truncate" x-text="sptplFileName"></p>
+                            <p class="text-[10px] text-gray-500" x-text="sptplUploading ? 'Mengunggah (' + sptplUploadProgress + '%)...' : (sptplFileSizeLabel + ' • Siap dilampirkan')"></p>
+                        </div>
+                        <button type="button" @click="resetSptplFile()" class="text-gray-400 hover:text-rose-600 font-bold px-1.5 cursor-pointer">✕</button>
+                    </div>
+                </div>
+
+                <label class="flex items-start gap-2 p-2.5 rounded-xl bg-gray-50 border border-gray-200 cursor-pointer">
+                    <input type="checkbox" x-model="batchSubmitImmediately" class="mt-0.5 rounded border-gray-300 text-[#0058A8] focus:ring-[#0058A8]">
+                    <span class="text-[11px] text-gray-700 leading-snug">
+                        <strong>Langsung ajukan ke Atasan</strong> untuk persetujuan &amp; penerbitan nomor SPTPL.
+                    </span>
+                </label>
+
+                @if($canApproveDirectly)
+                    <label class="flex items-start gap-2 p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+                        <input type="checkbox" x-model="batchApproveImmediately" @change="if (batchApproveImmediately) batchSubmitImmediately = true" class="mt-0.5 rounded border-emerald-400 text-emerald-700 focus:ring-emerald-600">
+                        <span class="text-[11px] text-emerald-950 leading-snug">
+                            <strong>Langsung setujui &amp; terbitkan nomor SPTPL</strong> (siap cetak Bundel PDF).
+                        </span>
+                    </label>
+                @endif
+
+                <div class="flex items-center justify-end gap-2 pt-1">
+                    <button
+                        type="button"
+                        @click="if (!batchLoading) batchModalOpen = false"
+                        :disabled="batchLoading"
+                        class="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 cursor-pointer disabled:opacity-50"
+                    >
+                        Batal
+                    </button>
+                    <button
+                        type="button"
+                        @click="submitBatchSptpl()"
+                        :disabled="batchLoading || sptplUploading"
+                        class="px-4 py-2 rounded-xl bg-[#0058A8] hover:bg-blue-800 text-white font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                    >
+                        <span x-show="!batchLoading && !sptplUploading" x-text="batchApproveImmediately ? 'Terbitkan & Setujui SPTPL' : (batchSubmitImmediately ? 'Terbitkan & Ajukan SPTPL' : 'Simpan Draf SPTPL')"></span>
+                        <span x-show="sptplUploading">Mengunggah Surat...</span>
+                        <span x-show="batchLoading">Memproses...</span>
+                    </button>
+                </div>
             </div>
         </div>
 
@@ -1108,6 +1340,15 @@
                     </span>
                 </label>
 
+                @if($canApproveDirectly)
+                    <label class="flex items-start gap-2 p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 cursor-pointer">
+                        <input type="checkbox" x-model="sptplApproveImmediately" @change="if (sptplApproveImmediately) sptplSubmitImmediately = true" class="mt-0.5 rounded border-emerald-400 text-emerald-700 focus:ring-emerald-600">
+                        <span class="text-[11px] text-emerald-950 leading-snug">
+                            <strong>Langsung setujui &amp; terbitkan nomor SPTPL</strong> (siap cetak Bundel PDF).
+                        </span>
+                    </label>
+                @endif
+
                 <div class="flex items-center justify-end gap-2 pt-1">
                     <button
                         type="button"
@@ -1123,7 +1364,7 @@
                         :disabled="sptplLoading || sptplUploading"
                         class="px-4 py-2 rounded-xl bg-[#0058A8] hover:bg-blue-800 text-white font-bold shadow-xs cursor-pointer disabled:opacity-50"
                     >
-                        <span x-show="!sptplLoading && !sptplUploading" x-text="sptplSubmitImmediately ? 'Buat & Ajukan SPTPL' : 'Simpan Draf SPTPL'"></span>
+                        <span x-show="!sptplLoading && !sptplUploading" x-text="sptplApproveImmediately ? 'Terbitkan & Setujui SPTPL' : (sptplSubmitImmediately ? 'Buat & Ajukan SPTPL' : 'Simpan Draf SPTPL')"></span>
                         <span x-show="sptplUploading">Mengunggah Surat...</span>
                         <span x-show="sptplLoading">Memproses...</span>
                     </button>

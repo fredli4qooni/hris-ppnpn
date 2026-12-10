@@ -80,6 +80,7 @@ class HomeController extends Controller
                     Attendance::STATUS_ON_TIME,
                     Attendance::STATUS_TOLERANCE,
                     Attendance::STATUS_LATE_TL,
+                    Attendance::STATUS_DUTY,
                 ], true))
                 ->count();
 

@@ -28,6 +28,8 @@ class Attendance extends Model
 
     public const STATUS_SICK = 'SICK';
 
+    public const STATUS_DUTY = 'DUTY_ASSIGNMENT';
+
     public const CHECK_OUT_ON_TIME = 'ON_TIME';
 
     public const CHECK_OUT_COMPENSATED = 'LUNAS_PENGGANTIAN';
@@ -43,6 +45,14 @@ class Attendance extends Model
     public const TL_2 = 'TL_2';
 
     public const TL_3 = 'TL_3';
+
+    public const PSW_NONE = 'NONE';
+
+    public const PSW_1 = 'PSW_1';
+
+    public const PSW_2 = 'PSW_2';
+
+    public const PSW_3 = 'PSW_3';
 
     public const SHIFT_NORMAL = 'NORMAL';
 
@@ -85,7 +95,9 @@ class Attendance extends Model
         'early_leave_minutes',
         'is_compensated',
         'tl_category',
+        'psw_category',
         'deduction_percentage',
+        'psw_deduction_percentage',
         'shift_type',
         'is_dispensation',
         'tl_deduction_exempted',
@@ -97,6 +109,9 @@ class Attendance extends Model
         'fallback_verified_at',
         'fallback_notes',
         'notes',
+        'duty_letter_number',
+        'duty_letter_path',
+        'duty_letter_uploaded_by',
     ];
 
     /**
@@ -125,6 +140,7 @@ class Attendance extends Model
             'is_fallback' => 'boolean',
             'fallback_verified_at' => 'datetime',
             'deduction_percentage' => 'decimal:2',
+            'psw_deduction_percentage' => 'decimal:2',
         ];
     }
 
@@ -158,6 +174,14 @@ class Attendance extends Model
     public function fallbackVerifiedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'fallback_verified_by');
+    }
+
+    /**
+     * User (employee or admin) who uploaded the Surat Tugas proof.
+     */
+    public function dutyLetterUploadedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'duty_letter_uploaded_by');
     }
 
     /**
@@ -225,11 +249,21 @@ class Attendance extends Model
     }
 
     /**
+     * Check if attendance is recorded under an official Surat Tugas (ST).
+     */
+    public function isDutyAssignment(): bool
+    {
+        return $this->status === self::STATUS_DUTY;
+    }
+
+    /**
      * Check if checkout is marked as early leave (PSW).
      */
     public function isPsw(): bool
     {
-        return $this->check_out_status === self::CHECK_OUT_PSW || $this->early_leave_minutes > 0;
+        return $this->check_out_status === self::CHECK_OUT_PSW
+            || $this->early_leave_minutes > 0
+            || in_array($this->psw_category, [self::PSW_1, self::PSW_2, self::PSW_3], true);
     }
 
     /**
@@ -246,6 +280,7 @@ class Attendance extends Model
             self::STATUS_LEAVE => 'Cuti',
             self::STATUS_PERMIT => 'Izin',
             self::STATUS_SICK => 'Sakit',
+            self::STATUS_DUTY => 'Surat Tugas (ST)',
             default => (string) $this->status,
         };
     }
@@ -260,6 +295,19 @@ class Attendance extends Model
             self::TL_2 => 'TL 2 (31-60 Menit)',
             self::TL_3 => 'TL 3 (>60 Menit)',
             default => $this->late_minutes > 0 ? "TL ({$this->late_minutes}m)" : '-',
+        };
+    }
+
+    /**
+     * Label kategori pulang sebelum waktu (PSW).
+     */
+    public function getPswCategoryLabel(): string
+    {
+        return match ($this->psw_category) {
+            self::PSW_1 => 'PSW 1 (1-29 Menit)',
+            self::PSW_2 => 'PSW 2 (30-59 Menit)',
+            self::PSW_3 => 'PSW 3 (>= 60 Menit)',
+            default => $this->early_leave_minutes > 0 ? "PSW ({$this->early_leave_minutes}m)" : '-',
         };
     }
 }

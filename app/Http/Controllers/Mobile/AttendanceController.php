@@ -13,6 +13,8 @@ use App\Models\User;
 use App\Services\AttendanceCalculationService;
 use App\Services\AttendancePhotoService;
 use App\Services\BiometricVerificationService;
+use App\Services\DutyAssignmentService;
+use App\Services\FileUploadSanitizerService;
 use App\Services\GeofenceService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Filesystem\FilesystemAdapter;
@@ -85,10 +87,11 @@ class AttendanceController extends Controller
                 ->first();
         }
 
+        $isDutyAssignment = $activeAttendance && $activeAttendance->isDutyAssignment();
         $isCheckedIn = $activeAttendance && $activeAttendance->check_in_at !== null;
         $isCheckedOut = $activeAttendance && $activeAttendance->check_out_at !== null;
 
-        if ($isCheckedIn && $isCheckedOut) {
+        if ($isDutyAssignment || ($isCheckedIn && $isCheckedOut)) {
             $attendanceMode = 'COMPLETED';
         } elseif ($isCheckedIn && ! $isCheckedOut) {
             $attendanceMode = 'CHECK_OUT';
@@ -129,6 +132,10 @@ class AttendanceController extends Controller
             'hasFaceEnrolled' => true,
             'activeAttendance' => $activeAttendance,
             'todayAttendance' => $activeAttendance,
+            'isDutyAssignment' => $isDutyAssignment,
+            'dutyLetterUrl' => $activeAttendance?->duty_letter_path
+                ? '/storage/'.ltrim($activeAttendance->duty_letter_path, '/')
+                : null,
             'isCheckedIn' => $isCheckedIn,
             'isCheckedOut' => $isCheckedOut,
             'attendanceMode' => $attendanceMode,
@@ -730,6 +737,8 @@ class AttendanceController extends Controller
             'check_out_photo_path' => $photoPath,
             'check_out_status' => $calc['check_out_status'],
             'early_leave_minutes' => $calc['early_leave_minutes'],
+            'psw_category' => $calc['psw_category'],
+            'psw_deduction_percentage' => $calc['psw_deduction_percentage'],
             'is_compensated' => $calc['is_compensated'],
             'notes' => $attendance->notes ? ($attendance->notes.' | '.$calc['notes']) : $calc['notes'],
         ]);
@@ -934,5 +943,75 @@ class AttendanceController extends Controller
                 'photo_url' => $publicDisk->url($photoPath),
             ],
         ]);
+    }
+
+    /**
+     * Record employee Surat Tugas (ST) attendance with mandatory proof upload from the mobile portal.
+     */
+    public function submitDutyAssignment(Request $request): JsonResponse|RedirectResponse
+    {
+        /** @var User $user */
+        $user = Auth::user();
+
+        /** @var Employee|null $employee */
+        $employee = $user->employee()->with(['position'])->first();
+        if (! $employee || ! $employee->is_active) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Status akun pegawai Anda tidak aktif.',
+                ], 403);
+            }
+
+            return redirect()->route('mobile.home')->with('error', 'Status akun pegawai Anda tidak aktif.');
+        }
+
+        $validated = $request->validate([
+            'start_date' => ['required', 'date'],
+            'end_date' => ['required', 'date', 'after_or_equal:start_date'],
+            'duty_letter_number' => ['nullable', 'string', 'max:120'],
+            'notes' => ['required', 'string', 'min:3', 'max:500'],
+            'duty_letter' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
+        ], [
+            'start_date.required' => 'Tanggal mulai Surat Tugas wajib diisi.',
+            'end_date.required' => 'Tanggal selesai Surat Tugas wajib diisi.',
+            'end_date.after_or_equal' => 'Tanggal selesai tidak boleh sebelum tanggal mulai.',
+            'notes.required' => 'Uraian penugasan wajib diisi.',
+            'duty_letter.required' => 'Bukti Surat Tugas wajib diunggah.',
+            'duty_letter.mimes' => 'Format bukti Surat Tugas harus berupa PDF, JPG, atau PNG.',
+            'duty_letter.max' => 'Ukuran berkas bukti Surat Tugas maksimal 5 MB.',
+        ]);
+
+        $path = app(FileUploadSanitizerService::class)->sanitizeAndStore(
+            $request->file('duty_letter'),
+            'duty-letters',
+            'public',
+            'duty_letter'
+        );
+
+        $records = app(DutyAssignmentService::class)->recordDutyAssignment(
+            $employee,
+            Carbon::parse($validated['start_date'], 'Asia/Jakarta'),
+            Carbon::parse($validated['end_date'], 'Asia/Jakarta'),
+            $path,
+            $user,
+            $validated['duty_letter_number'] ?? null,
+            $validated['notes']
+        );
+
+        $message = "Presensi Surat Tugas (ST) berhasil dicatat ({$records->count()} hari bertugas) dengan bukti terlampir.";
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'data' => [
+                    'days_recorded' => $records->count(),
+                    'duty_letter_url' => '/storage/'.ltrim($path, '/'),
+                ],
+            ]);
+        }
+
+        return redirect()->route('mobile.attendance')->with('success', $message);
     }
 }

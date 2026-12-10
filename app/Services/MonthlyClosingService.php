@@ -17,10 +17,60 @@ use Illuminate\Support\Facades\DB;
 
 class MonthlyClosingService
 {
+    public const SHORT_MONTH_NAMES = [
+        1 => 'JAN',
+        2 => 'FEB',
+        3 => 'MAR',
+        4 => 'APR',
+        5 => 'MEI',
+        6 => 'JUN',
+        7 => 'JUL',
+        8 => 'AGU',
+        9 => 'SEP',
+        10 => 'OKT',
+        11 => 'NOV',
+        12 => 'DES',
+    ];
+
     public function __construct(
         protected ViolationSanctionService $sanctionService,
         protected OvertimeService $overtimeService
     ) {}
+
+    /**
+     * Resolve the official attendance cut-off date range (22nd of previous month to 21st of selected month).
+     *
+     * @return array{
+     *     start_date: Carbon,
+     *     end_date: Carbon,
+     *     cutoff_label: string,
+     *     start_month_short: string,
+     *     end_month_short: string
+     * }
+     */
+    public function getPeriodDateRange(int $year, int $month): array
+    {
+        $endDate = Carbon::createFromDate($year, $month, 21, 'Asia/Jakarta')->endOfDay();
+        $startDate = Carbon::createFromDate($year, $month, 1, 'Asia/Jakarta')
+            ->subMonthNoOverflow()
+            ->day(22)
+            ->startOfDay();
+
+        $startMonthShort = self::SHORT_MONTH_NAMES[$startDate->month] ?? strtoupper($startDate->format('M'));
+        $endMonthShort = self::SHORT_MONTH_NAMES[$endDate->month] ?? strtoupper($endDate->format('M'));
+
+        $cutoffLabel = $startDate->year === $endDate->year
+            ? "22 {$startMonthShort} - 21 {$endMonthShort} {$endDate->year}"
+            : "22 {$startMonthShort} {$startDate->year} - 21 {$endMonthShort} {$endDate->year}";
+
+        return [
+            'start_date' => $startDate,
+            'end_date' => $endDate,
+            'cutoff_label' => $cutoffLabel,
+            'start_month_short' => $startMonthShort,
+            'end_month_short' => $endMonthShort,
+        ];
+    }
 
     /**
      * Calculate complete payroll, attendance, and deduction data for active employees (optionally filtered to one user) for a given month.
@@ -80,6 +130,19 @@ class MonthlyClosingService
      *     }>,
      *     totals: array{
      *         total_employees: int,
+     *         late_employees_count: int,
+     *         sanctioned_employees_count: int,
+     *         total_on_time_count: int,
+     *         total_tolerance_count: int,
+     *         total_tl_1_count: int,
+     *         total_tl_2_count: int,
+     *         total_tl_3_count: int,
+     *         total_tl_events: int,
+     *         total_leave_count: int,
+     *         total_alpha_count: int,
+     *         total_tl_percentage: float,
+     *         total_sp_percentage: float,
+     *         total_deduction_percentage: float,
      *         total_base_salary: float,
      *         total_tl_deduction: float,
      *         total_sp_deduction: float,
@@ -95,6 +158,13 @@ class MonthlyClosingService
 
         $monthName = MonthlyPeriodClosing::MONTH_NAMES[$month] ?? (string) $month;
         $periodLabel = "{$monthName} {$year}";
+        $dateRange = $this->getPeriodDateRange($year, $month);
+        $startDate = $dateRange['start_date'];
+        $endDate = $dateRange['end_date'];
+        $cutoffPeriodLabel = $dateRange['cutoff_label'];
+        $calendarMonthEnd = Carbon::createFromDate($year, $month, 1, 'Asia/Jakarta')->endOfMonth();
+        $queryEndDate = $calendarMonthEnd->greaterThan($endDate) ? $calendarMonthEnd : $endDate;
+        $todayWib = Carbon::now('Asia/Jakarta')->startOfDay();
 
         /** @var Collection<int, Employee> $allActiveEmployees */
         $allActiveEmployees = Employee::with(['position'])
@@ -120,25 +190,46 @@ class MonthlyClosingService
 
         $items = [];
         $dailyDetails = [];
+        $lateEmployeesCount = 0;
+        $sanctionedEmployeesCount = 0;
+        $totalOnTimeCount = 0;
+        $totalToleranceCount = 0;
+        $totalTl1Count = 0;
+        $totalTl2Count = 0;
+        $totalTl3Count = 0;
+        $totalLeaveCount = 0;
+        $totalAlphaCount = 0;
+        $totalTlPercentage = 0.00;
+        $totalSpPercentage = 0.00;
+        $totalDeductionPercentage = 0.00;
         $totalBaseSalary = 0.00;
         $totalTlDeduction = 0.00;
         $totalSpDeduction = 0.00;
         $totalDeductionsAmount = 0.00;
         $totalNetSalary = 0.00;
 
-        $startDate = Carbon::createFromDate($year, $month, 1, 'Asia/Jakarta')->startOfMonth();
-        $endDate = $startDate->copy()->endOfMonth();
-
         $employeeIds = $employees->pluck('id')->all();
 
-        // Batch load attendances for the entire month for all active employees (Optimized: eliminates N+1 queries)
-        /** @var Collection<int, Collection<int, Attendance>> $allAttendances */
-        $allAttendances = Attendance::query()
+        // Single query covering cut-off range (22 prev month - 21 current month) plus rest of calendar month for overtime recap
+        /** @var Collection<int, Collection<int, Attendance>> $allAttendancesRaw */
+        $allAttendancesRaw = Attendance::query()
             ->whereIn('employee_id', $employeeIds)
-            ->whereBetween('date', [$startDate->toDateString(), $endDate->toDateString()])
+            ->whereBetween('date', [$startDate->toDateString(), $queryEndDate->toDateString()])
             ->orderBy('date', 'asc')
             ->get()
             ->groupBy('employee_id');
+
+        $allAttendances = $allAttendancesRaw->map(
+            fn (Collection $empAtts): Collection => $empAtts
+                ->filter(fn (Attendance $att): bool => $att->date !== null && $att->date->betweenIncluded($startDate, $endDate))
+                ->values()
+        );
+
+        $calendarMonthAttendances = $allAttendancesRaw->map(
+            fn (Collection $empAtts): Collection => $empAtts
+                ->filter(fn (Attendance $att): bool => $att->date !== null && $att->date->year === $year && $att->date->month === $month)
+                ->values()
+        );
 
         // Batch load active sanctions for all active employees (Optimized: eliminates N+1 queries)
         /** @var Collection<int, Collection<int, ViolationSanction>> $allSanctions */
@@ -162,11 +253,17 @@ class MonthlyClosingService
             $month,
             $employeeId,
             $employees,
-            $allAttendances,
+            $calendarMonthAttendances,
             false
         );
         $overtimeItemsMap = $overtimeRecap['items'];
         $overtimeLetterEmployees = [];
+        $calcService = app(AttendanceCalculationService::class);
+        $totalDutyCount = 0;
+        $totalLupaCount = 0;
+        $totalPsw1Count = 0;
+        $totalPsw2Count = 0;
+        $totalPsw3Count = 0;
 
         foreach ($employees as $employee) {
             /** @var EmployeeMonthlySalary|null $monthlySalary */
@@ -181,6 +278,7 @@ class MonthlyClosingService
             $attendances = $allAttendances->get($employee->id, collect());
 
             $onTimeCount = $attendances->where('status', Attendance::STATUS_ON_TIME)->count();
+            $dutyCount = $attendances->where('status', Attendance::STATUS_DUTY)->count();
             $toleranceCount = $attendances->where('status', Attendance::STATUS_TOLERANCE)->count();
             $toleranceCompensated = $attendances->where('status', Attendance::STATUS_TOLERANCE)
                 ->where('is_compensated', true)
@@ -195,9 +293,87 @@ class MonthlyClosingService
             ])->count();
             $alphaCount = $attendances->where('status', Attendance::STATUS_ALPHA)->count();
 
-            // Akumulasi 1 (Lampiran IV SPK: Keterlambatan Masuk TL 1-3, mengecualikan dispensasi kahar / FR-303)
-            $tlPercentage = (float) $attendances->where('tl_deduction_exempted', false)->where('is_dispensation', false)->sum('deduction_percentage');
+            // PSW 1-3, Alpha & Lupa Absen Masuk/Pulang (LAM/LAP > 3 hk = 2,5%) sesuai template resmi
+            $psw1Count = 0;
+            $psw2Count = 0;
+            $psw3Count = 0;
+            $pswPercentage = 0.0;
+            $alphaExtraTl3 = 0;
+            $alphaExtraPct = 0.0;
+            $lupaAbsenCount = 0;
+
+            foreach ($attendances as $att) {
+                $isExempted = (bool) ($att->tl_deduction_exempted || $att->is_dispensation || $att->status === Attendance::STATUS_DUTY);
+
+                if (! $isExempted) {
+                    if ($att->status === Attendance::STATUS_ALPHA && $att->tl_category === Attendance::TL_NONE) {
+                        $alphaExtraTl3++;
+                        if ((float) $att->deduction_percentage <= 0.0) {
+                            $alphaExtraPct += AttendanceCalculationService::DEDUCTION_TL_3;
+                        }
+                    }
+
+                    $pswCat = (string) ($att->psw_category ?? Attendance::PSW_NONE);
+                    $pswPct = (float) ($att->psw_deduction_percentage ?? 0.0);
+
+                    if (in_array($pswCat, [Attendance::PSW_1, Attendance::PSW_2, Attendance::PSW_3], true)) {
+                        match ($pswCat) {
+                            Attendance::PSW_1 => $psw1Count++,
+                            Attendance::PSW_2 => $psw2Count++,
+                            Attendance::PSW_3 => $psw3Count++,
+                        };
+                        $pswPercentage += $pswPct > 0.0
+                            ? $pswPct
+                            : $calcService->classifyPswFromMinutes(max(1, (int) $att->early_leave_minutes))['psw_deduction_percentage'];
+                    } elseif (
+                        $att->check_out_status === Attendance::CHECK_OUT_PSW
+                        || (int) $att->early_leave_minutes > 0
+                        || $att->status === Attendance::STATUS_EARLY_LEAVE
+                    ) {
+                        $classified = $calcService->classifyPswFromMinutes(max(1, (int) $att->early_leave_minutes));
+                        match ($classified['psw_category']) {
+                            Attendance::PSW_1 => $psw1Count++,
+                            Attendance::PSW_2 => $psw2Count++,
+                            Attendance::PSW_3 => $psw3Count++,
+                            default => null,
+                        };
+                        $pswPercentage += $classified['psw_deduction_percentage'];
+                    }
+
+                    $isPresentTrackable = ! in_array($att->status, [
+                        Attendance::STATUS_DUTY,
+                        Attendance::STATUS_LEAVE,
+                        Attendance::STATUS_PERMIT,
+                        Attendance::STATUS_SICK,
+                        Attendance::STATUS_ALPHA,
+                    ], true);
+
+                    if (
+                        $isPresentTrackable
+                        && $att->date !== null
+                        && $att->date->lt($todayWib)
+                        && (($att->check_in_at === null) xor ($att->check_out_at === null))
+                    ) {
+                        $lupaAbsenCount++;
+                    }
+                }
+            }
+
+            $lupaDeductionPercentage = $lupaAbsenCount > 3 ? 2.50 : 0.00;
+
+            // Akumulasi 1 (Lampiran IV SPK + PSW + Lupa Absen > 3 hk, mengecualikan dispensasi kahar & Surat Tugas)
+            $tlRawPercentage = (float) $attendances
+                ->where('tl_deduction_exempted', false)
+                ->where('is_dispensation', false)
+                ->where('status', '!=', Attendance::STATUS_DUTY)
+                ->sum('deduction_percentage');
+
+            $tlPercentage = round($tlRawPercentage + $pswPercentage + $alphaExtraPct + $lupaDeductionPercentage, 2);
             $tlDeductionAmount = round(($baseSalary * $tlPercentage) / 100, 2);
+
+            $tlPsw1Count = $tl1Count + $psw1Count;
+            $tlPsw2Count = $tl2Count + $psw2Count;
+            $tlPsw3Count = $tl3Count + $psw3Count + $alphaExtraTl3;
 
             // Akumulasi 2 (Lampiran III SPK: Sanksi Poin Pelanggaran dari koleksi yang sudah di-load)
             /** @var Collection<int, ViolationSanction> $empSanctions */
@@ -234,6 +410,28 @@ class MonthlyClosingService
             $totalDeductionsAmount += $empTotalDeduction;
             $totalNetSalary += $netSalary;
 
+            if (($tlPsw1Count + $tlPsw2Count + $tlPsw3Count) > 0 || $tlPercentage > 0) {
+                $lateEmployeesCount++;
+            }
+            if ($activeSanction !== null) {
+                $sanctionedEmployeesCount++;
+            }
+            $totalOnTimeCount += $onTimeCount + $dutyCount;
+            $totalDutyCount += $dutyCount;
+            $totalLupaCount += $lupaAbsenCount;
+            $totalPsw1Count += $psw1Count;
+            $totalPsw2Count += $psw2Count;
+            $totalPsw3Count += $psw3Count;
+            $totalToleranceCount += $toleranceCompensated;
+            $totalTl1Count += $tl1Count;
+            $totalTl2Count += $tl2Count;
+            $totalTl3Count += $tl3Count;
+            $totalLeaveCount += $leaveCount;
+            $totalAlphaCount += $alphaCount;
+            $totalTlPercentage += $tlPercentage;
+            $totalSpPercentage += $sanctionPercentage;
+            $totalDeductionPercentage += $totalPercentage;
+
             $overtimeSummary = $overtimeItemsMap[$employee->id] ?? [
                 'hours_with_letter' => 0.0,
                 'hours_without_letter' => 0.0,
@@ -267,12 +465,21 @@ class MonthlyClosingService
                 'is_salary_snapshot' => $isSalarySnapshot,
                 'salary_notes' => $salaryNotes,
                 'total_attendance_days' => $attendances->count(),
-                'on_time_count' => $onTimeCount,
+                'on_time_count' => $onTimeCount + $dutyCount,
+                'duty_count' => $dutyCount,
                 'tolerance_count' => $toleranceCount,
                 'tolerance_compensated_count' => $toleranceCompensated,
                 'tl_1_count' => $tl1Count,
                 'tl_2_count' => $tl2Count,
                 'tl_3_count' => $tl3Count,
+                'psw_1_count' => $psw1Count,
+                'psw_2_count' => $psw2Count,
+                'psw_3_count' => $psw3Count,
+                'tl_psw_1_count' => $tlPsw1Count,
+                'tl_psw_2_count' => $tlPsw2Count,
+                'tl_psw_3_count' => $tlPsw3Count,
+                'lupa_absen_count' => $lupaAbsenCount,
+                'lupa_absen_deduction_percentage' => $lupaDeductionPercentage,
                 'leave_count' => $leaveCount,
                 'alpha_count' => $alphaCount,
                 'accumulation_1_tl_percentage' => $tlPercentage,
@@ -281,6 +488,9 @@ class MonthlyClosingService
                 'accumulation_2_sanction_percentage' => $sanctionPercentage,
                 'accumulation_2_sanction_amount' => $sanctionDeductionAmount,
                 'total_deduction_percentage' => $totalPercentage,
+                'total_potongan_display' => $totalPercentage <= 0.0
+                    ? 'NIHIL'
+                    : number_format($totalPercentage, 1, ',', '.').'%',
                 'total_deduction_amount' => $empTotalDeduction,
                 'net_salary' => $netSalary,
                 'is_termination_recommended' => $isTermination,
@@ -315,6 +525,27 @@ class MonthlyClosingService
 
         $totals = [
             'total_employees' => count($items),
+            'late_employees_count' => $lateEmployeesCount,
+            'sanctioned_employees_count' => $sanctionedEmployeesCount,
+            'total_on_time_count' => $totalOnTimeCount,
+            'total_duty_count' => $totalDutyCount,
+            'total_lupa_count' => $totalLupaCount,
+            'total_tolerance_count' => $totalToleranceCount,
+            'total_tl_1_count' => $totalTl1Count,
+            'total_tl_2_count' => $totalTl2Count,
+            'total_tl_3_count' => $totalTl3Count,
+            'total_psw_1_count' => $totalPsw1Count,
+            'total_psw_2_count' => $totalPsw2Count,
+            'total_psw_3_count' => $totalPsw3Count,
+            'total_tl_psw_1_count' => $totalTl1Count + $totalPsw1Count,
+            'total_tl_psw_2_count' => $totalTl2Count + $totalPsw2Count,
+            'total_tl_psw_3_count' => $totalTl3Count + $totalPsw3Count,
+            'total_tl_events' => $totalTl1Count + $totalTl2Count + $totalTl3Count + $totalPsw1Count + $totalPsw2Count + $totalPsw3Count,
+            'total_leave_count' => $totalLeaveCount,
+            'total_alpha_count' => $totalAlphaCount,
+            'total_tl_percentage' => round($totalTlPercentage, 2),
+            'total_sp_percentage' => round($totalSpPercentage, 2),
+            'total_deduction_percentage' => round($totalDeductionPercentage, 2),
             'total_base_salary' => round($totalBaseSalary, 2),
             'total_tl_deduction' => round($totalTlDeduction, 2),
             'total_sp_deduction' => round($totalSpDeduction, 2),
@@ -322,11 +553,16 @@ class MonthlyClosingService
             'total_net_salary' => round($totalNetSalary, 2),
         ];
 
+        $groupedSections = $this->buildTemplatePositionGroups($items);
+
         return [
             'year' => $year,
             'month' => $month,
             'month_name' => $monthName,
             'period_label' => $periodLabel,
+            'cutoff_period_label' => $cutoffPeriodLabel,
+            'period_start_date' => $startDate->toDateString(),
+            'period_end_date' => $endDate->toDateString(),
             'is_locked' => $isLocked,
             'closing' => $closing,
             'selected_employee_id' => $employeeId,
@@ -335,7 +571,388 @@ class MonthlyClosingService
             'overtime_letter_employees' => $overtimeLetterEmployees,
             'overtime_totals' => $overtimeRecap['totals'],
             'items' => $items,
+            'grouped_sections' => $groupedSections,
             'totals' => $totals,
+        ];
+    }
+
+    /**
+     * Group payroll/recap items into the exact 5 position sections (A-E) from `template/Format Absensi PPNPN.xlsx`.
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @return list<array{
+     *     key: string,
+     *     title: string,
+     *     tl1_line1: string,
+     *     tl1_line2: string,
+     *     tl2_line1: string,
+     *     tl2_line2: string,
+     *     tl3_line: string,
+     *     rows: list<array<string, mixed>>
+     * }>
+     */
+    private function buildTemplatePositionGroups(array $items): array
+    {
+        $definitions = [
+            'A' => [
+                'key' => 'A',
+                'title' => 'A. PRAMUBAKTI',
+                'tl1_line1' => '06.31 S.D 07.01 /',
+                'tl1_line2' => '17.31 S.D 18.00',
+                'tl2_line1' => '07.01 S.D 07.31 /',
+                'tl2_line2' => '17.01 S.D 17.31',
+                'tl3_line' => '≥ 07.31 DAN ATAU TIDAK MENGISI DAFTAR HADIR / 16.31 S.D 17.01',
+                'rows' => [],
+            ],
+            'B' => [
+                'key' => 'B',
+                'title' => 'B. SATPAM',
+                'tl1_line1' => '07.01 S.D 07.30 /',
+                'tl1_line2' => '18.31 S.D 19.00',
+                'tl2_line1' => '07.31 S.D 08.00 /',
+                'tl2_line2' => '18.01 S.D 18.31',
+                'tl3_line' => '≥ 08.01 DAN ATAU TIDAK MENGISI DAFTAR HADIR / 17.31 S.D 18.00',
+                'rows' => [],
+            ],
+            'C' => [
+                'key' => 'C',
+                'title' => 'C. SUPIR',
+                'tl1_line1' => '07.01 S.D 07.30 /',
+                'tl1_line2' => '17.31 S.D 17.59',
+                'tl2_line1' => '07.31 S.D 08.00 /',
+                'tl2_line2' => '17.01 S.D 17.30',
+                'tl3_line' => '≥ 08.01 DAN ATAU TIDAK MENGISI DAFTAR HADIR / 16.31 S.D 17.00',
+                'rows' => [],
+            ],
+            'D' => [
+                'key' => 'D',
+                'title' => 'D. TEKNISI KOMPUTER, JARINGAN DAN LISTRIK',
+                'tl1_line1' => '07.01 S.D 07.30 /',
+                'tl1_line2' => '17.31 S.D 17.59',
+                'tl2_line1' => '07.31 S.D 08.00 /',
+                'tl2_line2' => '17.01 S.D 17.30',
+                'tl3_line' => '≥ 08.01 DAN ATAU TIDAK MENGISI DAFTAR HADIR / 16.31 S.D 17.00',
+                'rows' => [],
+            ],
+            'E' => [
+                'key' => 'E',
+                'title' => 'E. SEKRETARIS',
+                'tl1_line1' => '07.01 S.D 07.30 /',
+                'tl1_line2' => '17.31 S.D 17.59',
+                'tl2_line1' => '07.31 S.D 08.00 /',
+                'tl2_line2' => '17.01 S.D 17.30',
+                'tl3_line' => '≥ 08.01 DAN ATAU TIDAK MENGISI DAFTAR HADIR / 16.31 S.D 17.00',
+                'rows' => [],
+            ],
+        ];
+
+        foreach ($items as $item) {
+            $groupKey = match ($item['position_code']) {
+                'OB' => 'A',
+                'SECURITY_DAY', 'SECURITY_NIGHT' => 'B',
+                'DRIVER' => 'C',
+                'TECHNICIAN' => 'D',
+                default => 'E',
+            };
+
+            $definitions[$groupKey]['rows'][] = $item;
+        }
+
+        $rowNumber = 1;
+        foreach ($definitions as $key => $section) {
+            foreach ($section['rows'] as $idx => $row) {
+                $definitions[$key]['rows'][$idx]['row_number'] = $rowNumber++;
+            }
+        }
+
+        return array_values($definitions);
+    }
+
+    /**
+     * Build the full 22-21 daily attendance matrix & timestamp diagnostics matching Sheets `Rekap absen` & `datang pulang`.
+     *
+     * @return array{
+     *     cutoff_label: string,
+     *     start_date: string,
+     *     end_date: string,
+     *     total_days: int,
+     *     dates: list<array<string, mixed>>,
+     *     month_spans: list<array{label: string, col_count: int}>,
+     *     satpam_rows: list<array<string, mixed>>,
+     *     non_satpam_rows: list<array<string, mixed>>,
+     *     all_rows: list<array<string, mixed>>
+     * }
+     */
+    public function buildDailyRecapData(int $year, int $month, ?int $employeeId = null): array
+    {
+        $range = $this->getPeriodDateRange($year, $month);
+        $startDate = $range['start_date'];
+        $endDate = $range['end_date'];
+        $todayWib = Carbon::now('Asia/Jakarta')->startOfDay();
+
+        /** @var IndonesianHolidayCalendarService $holidayService */
+        $holidayService = app(IndonesianHolidayCalendarService::class);
+        $startMonthHolidays = $holidayService->getMonthHolidayEntries($startDate->year, $startDate->month);
+        $endMonthHolidays = $holidayService->getMonthHolidayEntries($endDate->year, $endDate->month);
+
+        $dates = [];
+        $monthSpans = [];
+        $cursor = $startDate->copy();
+        while ($cursor->lte($endDate)) {
+            $mShort = self::SHORT_MONTH_NAMES[$cursor->month] ?? strtoupper($cursor->format('M'));
+            $holidayMap = ($cursor->year === $startDate->year && $cursor->month === $startDate->month)
+                ? $startMonthHolidays
+                : $endMonthHolidays;
+            $holidayEntry = $holidayMap[$cursor->day] ?? null;
+            $isWeekend = $cursor->isWeekend();
+            $isNationalHoliday = (bool) ($holidayEntry['is_national_holiday'] ?? false);
+            $isCollectiveLeave = (bool) ($holidayEntry['is_collective_leave'] ?? false);
+            $isHoliday = $isWeekend || $isNationalHoliday || $isCollectiveLeave;
+
+            $dates[] = [
+                'date' => $cursor->toDateString(),
+                'day' => $cursor->day,
+                'month' => $cursor->month,
+                'year' => $cursor->year,
+                'month_short' => $mShort,
+                'day_short' => $cursor->copy()->locale('id')->translatedFormat('D'),
+                'is_weekend' => $isWeekend,
+                'is_national_holiday' => $isNationalHoliday,
+                'is_collective_leave' => $isCollectiveLeave,
+                'is_holiday' => $isHoliday,
+                'holiday_name' => $holidayEntry['name'] ?? null,
+            ];
+
+            $lastSpanIdx = count($monthSpans) - 1;
+            if ($lastSpanIdx >= 0 && $monthSpans[$lastSpanIdx]['label'] === $mShort) {
+                $monthSpans[$lastSpanIdx]['col_count']++;
+            } else {
+                $monthSpans[] = ['label' => $mShort, 'col_count' => 1];
+            }
+
+            $cursor->addDay();
+        }
+
+        $employeeQuery = Employee::with(['position'])
+            ->where('is_active', true)
+            ->orderBy('id', 'asc');
+        if ($employeeId !== null) {
+            $employeeQuery->where('id', $employeeId);
+        }
+        $employees = $employeeQuery->get();
+
+        $attendances = Attendance::query()
+            ->whereIn('employee_id', $employees->pluck('id')->all())
+            ->whereBetween('date', [$startDate->toDateString(), $endDate->toDateString()])
+            ->orderBy('date', 'asc')
+            ->get()
+            ->groupBy('employee_id');
+
+        $calcService = app(AttendanceCalculationService::class);
+        $satpamRows = [];
+        $nonSatpamRows = [];
+        $allRows = [];
+
+        foreach ($employees as $employee) {
+            $posCode = (string) ($employee->position?->code ?? '');
+            $isSecurity = (bool) $employee->position?->isSecurity();
+            $empAtts = ($attendances->get($employee->id, collect()))
+                ->keyBy(fn (Attendance $a): string => $a->date?->toDateString() ?? '');
+
+            $reqMinutes = match ($posCode) {
+                'OB' => 690, // 11.5 jam (06:30 - 18:00 sesuai template)
+                'SECURITY_DAY', 'SECURITY_NIGHT' => 720, // 12 jam (07:00 - 19:00)
+                default => 660, // 11 jam (07:00 - 18:00)
+            };
+
+            $cells = [];
+            $pCount = 0;
+            $mCount = 0;
+            $workDays = 0;
+            $holidayDays = 0;
+            $presentDays = 0;
+            $dutyDays = 0;
+            $permitDays = 0;
+            $leaveDays = 0;
+            $sickDays = 0;
+            $alphaDays = 0;
+            $lupaDays = 0;
+            $tlPsw1 = 0;
+            $tlPsw2 = 0;
+            $tlPsw3 = 0;
+
+            foreach ($dates as $d) {
+                $dateStr = $d['date'];
+                /** @var Attendance|null $att */
+                $att = $empAtts->get($dateStr);
+                $code = '';
+                $checkInHm = null;
+                $checkOutHm = null;
+                $workMinutes = null;
+                $sufficiency = '';
+                $telatFlag = '';
+                $pswFlag = '';
+                $overtimeMinutes = null;
+
+                if ($att) {
+                    $checkInWib = $att->check_in_at?->timezone('Asia/Jakarta');
+                    $checkOutWib = $att->check_out_at?->timezone('Asia/Jakarta');
+                    $checkInHm = $checkInWib?->format('H:i');
+                    $checkOutHm = $checkOutWib?->format('H:i');
+
+                    if ($checkInWib && $checkOutWib) {
+                        $workMinutes = max(0, (int) $checkInWib->diffInMinutes($checkOutWib, false));
+                        $sufficiency = $workMinutes >= $reqMinutes ? 'cekap' : 'kurang';
+                        $overtimeMinutes = max(0, $workMinutes - $reqMinutes);
+                    }
+
+                    $telatFlag = $att->tl_category !== Attendance::TL_NONE ? 'cek' : ($checkInWib ? 'aman' : '');
+                    $pswCat = (string) ($att->psw_category ?? Attendance::PSW_NONE);
+                    if (
+                        $pswCat === Attendance::PSW_NONE
+                        && ($att->check_out_status === Attendance::CHECK_OUT_PSW || (int) $att->early_leave_minutes > 0 || $att->status === Attendance::STATUS_EARLY_LEAVE)
+                    ) {
+                        $pswCat = $calcService->classifyPswFromMinutes(max(1, (int) $att->early_leave_minutes))['psw_category'];
+                    }
+                    $pswFlag = $pswCat !== Attendance::PSW_NONE ? 'cek' : ($checkOutWib ? 'aman' : '');
+
+                    if ($att->status === Attendance::STATUS_DUTY) {
+                        $code = 'ST';
+                        $dutyDays++;
+                        $presentDays++;
+                        $sufficiency = 'cekap';
+                        $telatFlag = 'aman';
+                        $pswFlag = 'aman';
+                    } elseif ($att->status === Attendance::STATUS_LEAVE) {
+                        $code = 'C';
+                        $leaveDays++;
+                    } elseif ($att->status === Attendance::STATUS_PERMIT) {
+                        $code = 'I';
+                        $permitDays++;
+                    } elseif ($att->status === Attendance::STATUS_SICK) {
+                        $code = 'S';
+                        $sickDays++;
+                    } elseif ($att->status === Attendance::STATUS_ALPHA) {
+                        $code = 'A';
+                        $alphaDays++;
+                        $tlPsw3++;
+                    } elseif ($att->tl_category === Attendance::TL_3 && ! $att->tl_deduction_exempted && ! $att->is_dispensation) {
+                        $code = 'TL3';
+                        $presentDays++;
+                        $tlPsw3++;
+                    } elseif ($pswCat === Attendance::PSW_3 && ! $att->tl_deduction_exempted && ! $att->is_dispensation) {
+                        $code = 'PSW3';
+                        $presentDays++;
+                        $tlPsw3++;
+                    } elseif ($att->tl_category === Attendance::TL_2 && ! $att->tl_deduction_exempted && ! $att->is_dispensation) {
+                        $code = 'TL2';
+                        $presentDays++;
+                        $tlPsw2++;
+                    } elseif ($pswCat === Attendance::PSW_2 && ! $att->tl_deduction_exempted && ! $att->is_dispensation) {
+                        $code = 'PSW2';
+                        $presentDays++;
+                        $tlPsw2++;
+                    } elseif ($att->tl_category === Attendance::TL_1 && ! $att->tl_deduction_exempted && ! $att->is_dispensation) {
+                        $code = 'TL1';
+                        $presentDays++;
+                        $tlPsw1++;
+                    } elseif ($pswCat === Attendance::PSW_1 && ! $att->tl_deduction_exempted && ! $att->is_dispensation) {
+                        $code = 'PSW1';
+                        $presentDays++;
+                        $tlPsw1++;
+                    } elseif (
+                        $att->date !== null
+                        && $att->date->lt($todayWib)
+                        && (($att->check_in_at === null) xor ($att->check_out_at === null))
+                        && ! $att->tl_deduction_exempted
+                        && ! $att->is_dispensation
+                    ) {
+                        $code = 'L';
+                        $lupaDays++;
+                        $presentDays++;
+                    } elseif ($isSecurity) {
+                        $isNight = $att->shift_type === Attendance::SHIFT_SECURITY_NIGHT;
+                        $code = $isNight ? 'M' : 'P';
+                        $isNight ? $mCount++ : $pCount++;
+                        $presentDays++;
+                    } else {
+                        $code = 'h';
+                        $presentDays++;
+                    }
+                }
+
+                if ($code === '') {
+                    if ($d['is_holiday']) {
+                        $holidayDays++;
+                    }
+                } else {
+                    $workDays++;
+                }
+
+                $cells[$dateStr] = [
+                    'code' => $code,
+                    'check_in_hm' => $checkInHm,
+                    'check_out_hm' => $checkOutHm,
+                    'work_minutes' => $workMinutes,
+                    'sufficiency' => $sufficiency,
+                    'telat_flag' => $telatFlag,
+                    'psw_flag' => $pswFlag,
+                    'overtime_minutes' => $overtimeMinutes,
+                ];
+            }
+
+            $rowPayload = [
+                'employee_id' => $employee->id,
+                'employee_code' => $employee->employee_code,
+                'name' => $employee->full_name,
+                'name_upper' => mb_strtoupper($employee->full_name),
+                'position_code' => $posCode,
+                'position_name' => $employee->position?->getMasterDisplayName() ?? 'PPNPN',
+                'is_security' => $isSecurity,
+                'cells' => $cells,
+                'p_count' => $pCount,
+                'm_count' => $mCount,
+                'work_days' => $workDays,
+                'holiday_days' => $holidayDays,
+                'present_days' => $presentDays,
+                'duty_days' => $dutyDays,
+                'permit_days' => $permitDays,
+                'leave_days' => $leaveDays,
+                'sick_days' => $sickDays,
+                'alpha_days' => $alphaDays,
+                'lupa_days' => $lupaDays,
+                'tl_psw_1' => $tlPsw1,
+                'tl_psw_2' => $tlPsw2,
+                'tl_psw_3' => $tlPsw3,
+            ];
+
+            $allRows[] = $rowPayload;
+            if ($isSecurity) {
+                $satpamRows[] = $rowPayload;
+            } else {
+                $nonSatpamRows[] = $rowPayload;
+            }
+        }
+
+        // Order non-satpam rows to follow template sections A, C, D, E
+        usort($nonSatpamRows, function (array $a, array $b): int {
+            $order = ['OB' => 1, 'DRIVER' => 2, 'TECHNICIAN' => 3, 'RECEPTIONIST' => 4];
+            $rankA = $order[$a['position_code']] ?? 5;
+            $rankB = $order[$b['position_code']] ?? 5;
+
+            return $rankA !== $rankB ? ($rankA <=> $rankB) : ($a['employee_id'] <=> $b['employee_id']);
+        });
+
+        return [
+            'cutoff_label' => $range['cutoff_label'],
+            'start_date' => $startDate->toDateString(),
+            'end_date' => $endDate->toDateString(),
+            'total_days' => count($dates),
+            'dates' => $dates,
+            'month_spans' => $monthSpans,
+            'satpam_rows' => $satpamRows,
+            'non_satpam_rows' => $nonSatpamRows,
+            'all_rows' => $allRows,
         ];
     }
 

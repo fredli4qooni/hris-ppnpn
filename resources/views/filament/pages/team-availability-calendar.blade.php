@@ -197,6 +197,25 @@
             margin-top: 2px;
         }
         /* Status Badges */
+        .tac-badge-duty {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 3px 6px;
+            border-radius: 7px;
+            font-size: 9.5px;
+            font-weight: 800;
+            background-color: #e0e7ff;
+            color: #3730a3;
+            border: 1px solid #a5b4fc;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            white-space: nowrap;
+        }
+        .tac-badge-duty:hover {
+            background-color: #c7d2fe;
+            border-color: #6366f1;
+        }
         .tac-badge-leave {
             display: inline-flex;
             align-items: center;
@@ -457,6 +476,15 @@
                                             <span class="tac-pill-ln" title="Libur Nasional: {{ $dState['label'] }}">LN</span>
                                         @elseif($dState['status'] === 'COLLECTIVE_LEAVE')
                                             <span class="tac-pill-cb" title="Cuti Bersama: {{ $dState['label'] }}">CB</span>
+                                        @elseif($dState['status'] === 'DUTY')
+                                            <button
+                                                type="button"
+                                                class="tac-badge-duty"
+                                                title="Surat Tugas (ST) — Klik untuk melihat bukti surat tugas"
+                                                @click="openAttendance({{ json_encode($dState['attendance']) }})"
+                                            >
+                                                ST
+                                            </button>
                                         @elseif($dState['status'] === 'LEAVE_APPROVED')
                                             <span class="tac-badge-leave" title="Cuti/Izin Disetujui: {{ $dState['label'] }}">
                                                 {{ $dState['label'] }}
@@ -522,6 +550,10 @@
             <div class="flex items-center gap-1.5">
                 <span class="tac-badge-leave">Cuti / Izin</span>
                 <span>Disetujui Sah</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <span class="tac-badge-duty" style="cursor:default;">ST</span>
+                <span>Surat Tugas (Bukti Terlampir)</span>
             </div>
             <div class="flex items-center gap-1.5">
                 <span class="tac-badge-pending">⏳ Menunggu</span>
@@ -654,6 +686,16 @@
                     <div class="pt-1.5 border-t border-slate-200 text-slate-600" x-show="attendanceModal?.notes">
                         <span class="font-semibold text-slate-800">Catatan:</span>
                         <span x-text="attendanceModal?.notes"></span>
+                    </div>
+                    <div class="pt-2 border-t border-slate-200" x-show="attendanceModal?.duty_letter_url">
+                        <a
+                            :href="attendanceModal?.duty_letter_url"
+                            target="_blank"
+                            class="inline-flex items-center justify-center w-full gap-1.5 py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition"
+                        >
+                            <span>Lihat Bukti Surat Tugas</span>
+                            <span x-show="attendanceModal?.duty_letter_number" class="font-mono text-[10px]" x-text="'(' + attendanceModal?.duty_letter_number + ')'"></span>
+                        </a>
                     </div>
                 </div>
 

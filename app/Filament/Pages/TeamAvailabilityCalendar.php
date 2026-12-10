@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages;
 
+use App\Filament\Actions\CreateDutyAssignmentAction;
 use App\Models\Position;
 use App\Models\User;
 use App\Services\LeaveRequestService;
@@ -45,6 +46,13 @@ class TeamAvailabilityCalendar extends Page
         }
 
         return $user->hasRole('admin') || $user->hasRole('supervisor') || $user->hasRole('atasan');
+    }
+
+    protected function getHeaderActions(): array
+    {
+        return [
+            CreateDutyAssignmentAction::make(),
+        ];
     }
 
     /**

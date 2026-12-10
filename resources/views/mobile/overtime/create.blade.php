@@ -22,19 +22,19 @@
             @csrf
 
             <div>
-                <h2 class="text-sm font-bold text-gray-900">Pengajuan Lembur Tanpa Surat</h2>
+                <h2 class="text-sm font-bold text-gray-900">Lapor Kegiatan &amp; Bukti Lembur (Opsional)</h2>
                 <p class="text-[11px] text-gray-500 mt-0.5">
-                    Batas pengajuan paling lambat Hari-H sebelum jam mulai lembur. Tidak berlaku tanggal mundur.
+                    Opsional: informasikan ke Admin uraian pekerjaan dan foto/PDF bukti lembur Anda sebagai bahan verifikasi SPTPL. Batas pengajuan paling lambat Hari-H sebelum jam mulai lembur.
                 </p>
             </div>
 
-            <!-- Impor PDF Box -->
+            <!-- Impor PDF / Foto Bukti Box -->
             <div class="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 space-y-2.5">
                 <div class="flex items-start justify-between gap-2">
                     <div>
-                        <p class="text-xs font-bold text-blue-950">Impor Dokumen PDF (Opsional)</p>
+                        <p class="text-xs font-bold text-blue-950">Unggah Foto Bukti atau Dokumen PDF (Opsional)</p>
                         <p class="text-[11px] text-blue-800 leading-relaxed">
-                            Unggah PDF berisi tanggal, jam lembur, dan keterangan untuk mengisi kolom secara otomatis.
+                            Lampirkan foto hasil lembur (JPG/PNG) atau unggah PDF untuk mengisi kolom secara otomatis.
                         </p>
                     </div>
                 </div>
@@ -43,7 +43,7 @@
                     id="attachment_pdf"
                     name="attachment_pdf"
                     type="file"
-                    accept="application/pdf,.pdf"
+                    accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
                     class="block w-full text-xs text-gray-700 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#0058A8] file:text-white hover:file:bg-blue-800"
                 >
 
@@ -115,8 +115,8 @@
             </div>
 
             <div class="bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 flex items-center justify-between">
-                <span class="text-xs font-semibold text-gray-600">Estimasi Durasi Per Hari</span>
-                <span id="duration_preview" class="text-xs font-extrabold text-[#0058A8]">2 Jam 30 Menit</span>
+                <span class="text-xs font-semibold text-gray-600">Estimasi Durasi Diakui (Kelipatan 1 Jam)</span>
+                <span id="duration_preview" class="text-xs font-extrabold text-[#0058A8]">2 Jam</span>
             </div>
 
             <!-- Uraian -->
@@ -176,9 +176,15 @@
                         return;
                     }
 
-                    const hours = Math.floor(diff / 60);
+                    const wholeHours = Math.floor(diff / 60);
                     const mins = diff % 60;
-                    durationPreview.textContent = mins === 0 ? `${hours} Jam` : `${hours} Jam ${mins} Menit`;
+                    if (wholeHours < 1) {
+                        durationPreview.textContent = `0 Jam (aktual ${mins} menit — minimal 1 jam penuh)`;
+                        return;
+                    }
+                    durationPreview.textContent = mins === 0
+                        ? `${wholeHours} Jam`
+                        : `${wholeHours} Jam (aktual ${wholeHours}j ${mins}m)`;
                 }
 
                 startDateInput.addEventListener('change', () => {
@@ -196,6 +202,12 @@
                     const file = pdfInput.files && pdfInput.files[0];
                     if (!file) {
                         parseStatus.textContent = 'Pilih file PDF dahulu.';
+                        return;
+                    }
+
+                    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+                    if (!isPdf) {
+                        parseStatus.textContent = `Foto bukti "${file.name}" siap dilampirkan.`;
                         return;
                     }
 

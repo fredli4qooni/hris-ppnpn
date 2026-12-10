@@ -1,9 +1,14 @@
 <x-layouts.mobile title="Beranda Karyawan">
     @php
+        $isDutyAssignment = $todayAttendance && $todayAttendance->isDutyAssignment();
         $hasCheckedIn = $todayAttendance && $todayAttendance->check_in_at !== null;
         $hasCheckedOut = $todayAttendance && $todayAttendance->check_out_at !== null;
 
-        if ($hasCheckedIn && $hasCheckedOut) {
+        if ($isDutyAssignment) {
+            $ctaHeadline = 'Presensi Surat Tugas (ST)';
+            $ctaSubtitle = ($todayAttendance->duty_letter_number ? 'No. '.$todayAttendance->duty_letter_number.' &bull; ' : '').'Terhitung Hadir (0% Potongan)';
+            $ctaButtonLabel = 'Lihat Bukti Surat Tugas';
+        } elseif ($hasCheckedIn && $hasCheckedOut) {
             $ctaHeadline = 'Presensi Hari Ini Selesai';
             $ctaSubtitle = 'Masuk ' . $todayAttendance->check_in_at->timezone('Asia/Jakarta')->format('H:i') . ' &bull; Pulang ' . $todayAttendance->check_out_at->timezone('Asia/Jakarta')->format('H:i') . ' WIB';
             $ctaButtonLabel = 'Lihat Ringkasan Presensi';

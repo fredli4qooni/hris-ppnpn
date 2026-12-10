@@ -46,13 +46,8 @@ class OvertimeRequestItem extends Model
 
     public function getFormattedDuration(): string
     {
-        $hours = intdiv($this->duration_minutes, 60);
-        $mins = $this->duration_minutes % 60;
+        $hours = max(0, intdiv($this->duration_minutes, 60));
 
-        if ($mins === 0) {
-            return "{$hours} Jam";
-        }
-
-        return "{$hours} Jam {$mins} Menit";
+        return "{$hours} Jam";
     }
 }

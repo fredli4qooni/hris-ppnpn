@@ -93,6 +93,7 @@ class AttendanceHistoryController extends Controller
         $summary = [
             'total_days' => 0,
             'on_time_count' => 0,
+            'duty_count' => 0,
             'tolerance_count' => 0,
             'tolerance_compensated_count' => 0,
             'tolerance_uncompensated_count' => 0,
@@ -118,7 +119,8 @@ class AttendanceHistoryController extends Controller
                 ->get();
 
             $summary['total_days'] = $attendances->count();
-            $summary['on_time_count'] = $attendances->where('status', Attendance::STATUS_ON_TIME)->count();
+            $summary['on_time_count'] = $attendances->whereIn('status', [Attendance::STATUS_ON_TIME, Attendance::STATUS_DUTY])->count();
+            $summary['duty_count'] = $attendances->where('status', Attendance::STATUS_DUTY)->count();
             $summary['tolerance_count'] = $attendances->where('status', Attendance::STATUS_TOLERANCE)->count();
             $summary['tolerance_compensated_count'] = $attendances->where('status', Attendance::STATUS_TOLERANCE)
                 ->where('is_compensated', true)
@@ -180,6 +182,11 @@ class AttendanceHistoryController extends Controller
                     'check_out_photo_url',
                     $att->check_out_photo_path ? $publicDisk->url($att->check_out_photo_path) : null
                 );
+                $att->setAttribute(
+                    'duty_letter_url',
+                    $att->duty_letter_path ? '/storage/'.ltrim($att->duty_letter_path, '/') : null
+                );
+                $att->setAttribute('is_duty_assignment', $att->isDutyAssignment());
 
                 return $att;
             });
@@ -216,7 +223,9 @@ class AttendanceHistoryController extends Controller
 
             $state = 'empty';
             if ($att) {
-                if ($att->isLateTl() || $att->isPsw()) {
+                if ($att->isDutyAssignment()) {
+                    $state = 'duty';
+                } elseif ($att->isLateTl() || $att->isPsw()) {
                     $state = 'late';
                 } elseif ($att->isTolerance()) {
                     $state = 'tolerance';
@@ -247,10 +256,14 @@ class AttendanceHistoryController extends Controller
                 'holiday_notes' => $dayMeta['holiday_notes'] ?? null,
                 'day_label' => $dayMeta['day_label'] ?? 'Hari Kerja Normal',
                 'attendance' => $att,
-                'check_in_short' => $att?->check_in_at ? $att->check_in_at->timezone('Asia/Jakarta')->format('H:i') : null,
-                'check_out_short' => $att?->check_out_at
-                    ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i')
-                    : ($att?->check_in_at ? '--:--' : null),
+                'check_in_short' => $att?->isDutyAssignment()
+                    ? 'ST'
+                    : ($att?->check_in_at ? $att->check_in_at->timezone('Asia/Jakarta')->format('H:i') : null),
+                'check_out_short' => $att?->isDutyAssignment()
+                    ? 'Hadir'
+                    : ($att?->check_out_at
+                        ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i')
+                        : ($att?->check_in_at ? '--:--' : null)),
                 'state' => $state,
             ];
         }

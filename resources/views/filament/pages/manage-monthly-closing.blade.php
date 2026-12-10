@@ -34,79 +34,9 @@
         $activeEmployeeId = $payroll['selected_employee_id'] ?? null;
         $dailyDetails = $payroll['daily_details'] ?? [];
         $selectedEmployeeItem = $activeEmployeeId !== null && count($items) === 1 ? $items[0] : null;
-        $canEditSalary = $this->canEditSalary() && ! $isLocked;
     @endphp
 
-    <div
-        class="space-y-5"
-        x-data="{
-            salaryModal: null,
-            salaryAmount: '',
-            salaryApplyAsDefault: false,
-            salaryNotes: '',
-            salaryLoading: false,
-            salaryError: null,
-            openSalaryModal(row) {
-                this.salaryError = null;
-                this.salaryLoading = false;
-                this.salaryAmount = String(Math.round(Number(row.base_salary || 0)));
-                this.salaryApplyAsDefault = false;
-                this.salaryNotes = row.salary_notes || '';
-                this.salaryModal = row;
-            },
-            formattedSalaryPreview() {
-                const digits = String(this.salaryAmount || '').replace(/[^0-9]/g, '');
-                if (!digits) return 'Rp 0';
-                return 'Rp ' + Number(digits).toLocaleString('id-ID');
-            },
-            async saveSalary() {
-                if (!this.salaryModal) return;
-                this.salaryError = null;
-                const digits = String(this.salaryAmount || '').replace(/[^0-9]/g, '');
-                const numericVal = Number(digits);
-                if (!numericVal || numericVal <= 0) {
-                    this.salaryError = 'Nominal gaji pokok wajib diisi lebih dari Rp 0.';
-                    return;
-                }
-                this.salaryLoading = true;
-                try {
-                    const res = await this.$wire.updateMonthlySalary(
-                        this.salaryModal.employee_id,
-                        numericVal,
-                        this.salaryApplyAsDefault,
-                        this.salaryNotes
-                    );
-                    if (res && res.ok) {
-                        this.salaryModal = null;
-                    } else {
-                        this.salaryError = (res && res.message) ? res.message : 'Gagal memperbarui gaji pokok.';
-                    }
-                } catch (e) {
-                    this.salaryError = 'Terjadi kendala saat menyimpan perubahan gaji.';
-                } finally {
-                    this.salaryLoading = false;
-                }
-            },
-            async resetSalaryOverride() {
-                if (!this.salaryModal) return;
-                this.salaryError = null;
-                this.salaryLoading = true;
-                try {
-                    const res = await this.$wire.resetMonthlySalary(this.salaryModal.employee_id);
-                    if (res && res.ok) {
-                        this.salaryModal = null;
-                    } else {
-                        this.salaryError = (res && res.message) ? res.message : 'Gagal mengatur ulang gaji.';
-                    }
-                } catch (e) {
-                    this.salaryError = 'Terjadi kendala saat mengatur ulang gaji.';
-                } finally {
-                    this.salaryLoading = false;
-                }
-            }
-        }"
-        @keydown.escape.window="if (!salaryLoading) salaryModal = null"
-    >
+    <div class="space-y-5">
         <!-- Filter & Navigation Bar -->
         <div class="bg-white border border-gray-200 rounded-2xl p-4 shadow-xs">
             <form method="GET" action="{{ route('filament.admin.pages.manage-monthly-closing') }}" class="flex flex-wrap items-center justify-between gap-4">
@@ -150,8 +80,11 @@
                     </noscript>
                 </div>
 
-                <!-- Lock Status Pill -->
-                <div class="flex items-center space-x-2">
+                <!-- Lock Status & Cut-Off Pill -->
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 text-[#0058A8] border border-blue-200 rounded-full text-xs font-bold">
+                        <span>Cut-Off: {{ $payroll['cutoff_period_label'] }}</span>
+                    </span>
                     @if($isLocked)
                         <span class="inline-flex items-center gap-1.5 px-3 py-1 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-xs font-bold">
                             <span class="w-2 h-2 rounded-full bg-rose-600"></span>
@@ -187,13 +120,13 @@
                 <div>
                     <h4 class="font-bold text-sm text-amber-950">Kalkulasi Berjalan (Draf Periode {{ $payroll['period_label'] }})</h4>
                     <p class="mt-0.5 text-amber-800">
-                        Nilai potongan dan honor bersih di bawah dihitung otomatis secara real-time dari rekaman absensi harian dan penetapan sanksi aktif. Klik tombol <strong>Kunci & Tutup Periode</strong> di atas untuk menetapkan rekapitulasi resmi.
+                        Persentase keterlambatan (TL) dan penetapan sanksi disiplin aktif dihitung otomatis secara real-time dari rekaman absensi harian (tanpa nominal keuangan). Klik tombol <strong>Kunci &amp; Tutup Periode</strong> di atas untuk menetapkan rekapitulasi resmi.
                     </p>
                 </div>
             </div>
         @endif
 
-        <!-- KPI Summary Metrics Grid -->
+        <!-- KPI Summary Metrics Grid (Non-Financial: Attendance & TL Percentage Only) -->
         <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             @if($selectedEmployeeItem)
                 <div class="bg-gradient-to-br from-[#091F3A] to-[#0058A8] text-white p-3.5 rounded-2xl border border-blue-900/20 shadow-sm">
@@ -215,37 +148,40 @@
             @endif
 
             <div class="bg-gradient-to-br from-white to-blue-50/75 p-3.5 rounded-2xl border border-blue-200/80 border-t-4 border-t-[#0058A8] shadow-sm">
-                <span class="text-[10px] text-[#0058A8] uppercase font-bold tracking-wider block">{{ $selectedEmployeeItem ? 'Gaji Pokok User' : 'Total Gaji Pokok' }}</span>
-                <div class="text-base font-extrabold font-mono text-[#0B2A4A] mt-1">
-                    Rp {{ number_format($totals['total_base_salary'], 0, ',', '.') }}
+                <span class="text-[10px] text-[#0058A8] uppercase font-bold tracking-wider block">Pegawai Terlambat (TL)</span>
+                <div class="text-xl font-extrabold font-mono text-[#0B2A4A] mt-1">
+                    {{ $totals['late_employees_count'] }} <span class="text-xs font-sans font-normal text-slate-500">PPNPN</span>
+                </div>
+            </div>
+
+            <div class="bg-gradient-to-br from-white to-sky-50/75 p-3.5 rounded-2xl border border-sky-200/80 border-t-4 border-t-sky-600 shadow-sm">
+                <span class="text-[10px] text-sky-900 uppercase font-bold tracking-wider block">Total Kejadian TL</span>
+                <div class="text-xl font-extrabold font-mono text-sky-900 mt-1">
+                    {{ $totals['total_tl_events'] }} <span class="text-xs font-sans font-normal text-slate-500">Kali</span>
+                </div>
+                <div class="text-[10px] font-mono text-slate-500 mt-0.5 truncate">
+                    TL1: {{ $totals['total_tl_1_count'] }} &bull; TL2: {{ $totals['total_tl_2_count'] }} &bull; TL3: {{ $totals['total_tl_3_count'] }}
                 </div>
             </div>
 
             <div class="bg-gradient-to-br from-white to-amber-50/80 p-3.5 rounded-2xl border border-amber-200/80 border-t-4 border-t-[#F8B810] shadow-sm">
-                <span class="text-[10px] text-amber-800 uppercase font-bold tracking-wider block">Akumulasi 1 (TL)</span>
-                <div class="text-base font-extrabold font-mono text-amber-700 mt-1">
-                    Rp {{ number_format($totals['total_tl_deduction'], 0, ',', '.') }}
+                <span class="text-[10px] text-amber-800 uppercase font-bold tracking-wider block">Akumulasi 1 (% TL)</span>
+                <div class="text-xl font-extrabold font-mono text-amber-700 mt-1">
+                    {{ number_format($totals['total_tl_percentage'], 1, ',', '.') }}%
                 </div>
             </div>
 
             <div class="bg-gradient-to-br from-white to-rose-50/75 p-3.5 rounded-2xl border border-rose-200/80 border-t-4 border-t-rose-500 shadow-sm">
-                <span class="text-[10px] text-rose-700 uppercase font-bold tracking-wider block">Akumulasi 2 (SP)</span>
-                <div class="text-base font-extrabold font-mono text-rose-700 mt-1">
-                    Rp {{ number_format($totals['total_sp_deduction'], 0, ',', '.') }}
+                <span class="text-[10px] text-rose-700 uppercase font-bold tracking-wider block">Akumulasi 2 (% SP)</span>
+                <div class="text-xl font-extrabold font-mono text-rose-700 mt-1">
+                    {{ number_format($totals['total_sp_percentage'], 1, ',', '.') }}%
                 </div>
             </div>
 
-            <div class="bg-gradient-to-br from-white to-red-50/80 p-3.5 rounded-2xl border border-rose-200/80 border-t-4 border-t-[#C62828] shadow-sm">
-                <span class="text-[10px] text-rose-800 uppercase font-bold tracking-wider block">Total Potongan</span>
-                <div class="text-base font-extrabold font-mono text-rose-800 mt-1">
-                    Rp {{ number_format($totals['total_deductions_amount'], 0, ',', '.') }}
-                </div>
-            </div>
-
-            <div class="bg-gradient-to-br from-emerald-50 to-emerald-100/70 p-3.5 rounded-2xl border border-emerald-300/80 border-t-4 border-t-[#007A3D] shadow-sm">
-                <span class="text-[10px] text-emerald-900 uppercase font-bold tracking-wider block">Honor Bersih</span>
-                <div class="text-base font-extrabold font-mono text-emerald-800 mt-1">
-                    Rp {{ number_format($totals['total_net_salary'], 0, ',', '.') }}
+            <div class="bg-gradient-to-br from-rose-50 to-red-100/60 p-3.5 rounded-2xl border border-rose-300/80 border-t-4 border-t-[#C62828] shadow-sm">
+                <span class="text-[10px] text-rose-900 uppercase font-bold tracking-wider block">Total Persentase (%)</span>
+                <div class="text-xl font-extrabold font-mono text-rose-900 mt-1">
+                    {{ number_format($totals['total_deduction_percentage'], 1, ',', '.') }}%
                 </div>
             </div>
         </div>
@@ -259,9 +195,9 @@
                     </div>
                     <div>
                         <h3 class="text-xs font-extrabold text-white uppercase tracking-wider">
-                            Rincian Rekapitulasi Per Pegawai ({{ count($items) }} PPNPN)
+                            Rincian Rekapitulasi Kehadiran &amp; % TL Per Pegawai ({{ count($items) }} PPNPN)
                         </h3>
-                        <p class="text-[11px] text-blue-100/90">Pemisahan Tegas Akumulasi 1 (Lampiran IV) vs Akumulasi 2 (Lampiran III SPK)</p>
+                        <p class="text-[11px] text-blue-100/90">Pemisahan Tegas Akumulasi 1 (% TL Lampiran IV) vs Akumulasi 2 (% Sanksi SP Lampiran III)</p>
                     </div>
                 </div>
                 <div class="flex items-center gap-2">
@@ -269,7 +205,7 @@
                         href="{{ route('admin.payroll.export-excel', ['year' => $selectedYear, 'month' => $selectedMonth]) }}" 
                         class="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition shadow-xs"
                     >
-                        Unduh Excel (.csv)
+                        Unduh Excel (.xlsx)
                     </a>
                     <a 
                         href="{{ route('admin.payroll.export-pdf', ['year' => $selectedYear, 'month' => $selectedMonth]) }}" 
@@ -287,19 +223,19 @@
                         <tr class="bg-gray-50 text-[10px] font-bold text-gray-700 uppercase border-b-2 border-gray-200 whitespace-nowrap">
                             <th class="py-2.5 px-3 text-center whitespace-nowrap">No</th>
                             <th class="py-2.5 px-3 min-w-[220px] whitespace-nowrap">Pegawai</th>
-                            <th class="py-2.5 px-3 text-right min-w-[110px] whitespace-nowrap">Gaji Pokok</th>
-                            <th class="py-2.5 px-2 text-center text-emerald-700 whitespace-nowrap" title="Hadir Tepat Waktu">Hadir</th>
+                            <th class="py-2.5 px-2 text-center text-emerald-700 whitespace-nowrap" title="Hadir Tepat Waktu & Surat Tugas">Hadir</th>
+                            <th class="py-2.5 px-2 text-center text-indigo-700 whitespace-nowrap" title="Surat Tugas (Dianggap Hadir)">ST</th>
                             <th class="py-2.5 px-2 text-center text-gray-600 whitespace-nowrap" title="Toleransi Lunas">Tol.</th>
-                            <th class="py-2.5 px-2 text-center whitespace-nowrap" title="TL 1">TL1</th>
-                            <th class="py-2.5 px-2 text-center whitespace-nowrap" title="TL 2">TL2</th>
-                            <th class="py-2.5 px-2 text-center whitespace-nowrap" title="TL 3">TL3</th>
+                            <th class="py-2.5 px-2 text-center whitespace-nowrap" title="TL 1 / PSW 1 (0,5%)">TL1/PSW1</th>
+                            <th class="py-2.5 px-2 text-center whitespace-nowrap" title="TL 2 / PSW 2 (1,0%)">TL2/PSW2</th>
+                            <th class="py-2.5 px-2 text-center whitespace-nowrap" title="TL 3 / PSW 3 (1,5%)">TL3/PSW3</th>
+                            <th class="py-2.5 px-2 text-center whitespace-nowrap" title="Lupa Absen Masuk/Pulang (>3 hk = 2,5%)">Lupa</th>
                             <th class="py-2.5 px-2 text-center whitespace-nowrap" title="Cuti / Izin">Cuti</th>
                             <th class="py-2.5 px-2 text-center whitespace-nowrap" title="Alpa">Alpa</th>
-                            <th class="py-2.5 px-3 text-right bg-blue-50/70 text-blue-900 font-bold border-x border-blue-100 min-w-[140px] whitespace-nowrap">Pot.&nbsp;TL&nbsp;(Akum&nbsp;1)</th>
-                            <th class="py-2.5 px-3 text-center bg-amber-50/70 text-amber-900 font-bold min-w-[150px] whitespace-nowrap">Sanksi&nbsp;SP&nbsp;(Akum&nbsp;2)</th>
-                            <th class="py-2.5 px-3 text-right bg-amber-50/70 text-amber-900 font-bold border-r border-amber-100 min-w-[105px] whitespace-nowrap">Pot.&nbsp;SP</th>
-                            <th class="py-2.5 px-3 text-right text-rose-800 font-bold min-w-[115px] whitespace-nowrap">Total Potongan</th>
-                            <th class="py-2.5 px-3 text-right text-emerald-800 font-bold min-w-[120px] whitespace-nowrap">Honor Bersih</th>
+                            <th class="py-2.5 px-3 text-right bg-blue-50/70 text-blue-900 font-bold border-x border-blue-100 min-w-[115px] whitespace-nowrap">% TL (Akum 1)</th>
+                            <th class="py-2.5 px-3 text-center bg-amber-50/70 text-amber-900 font-bold min-w-[140px] whitespace-nowrap">Sanksi SP (Akum 2)</th>
+                            <th class="py-2.5 px-3 text-right bg-amber-50/70 text-amber-900 font-bold border-r border-amber-100 min-w-[85px] whitespace-nowrap">% SP</th>
+                            <th class="py-2.5 px-3 text-right text-rose-800 font-bold min-w-[95px] whitespace-nowrap">Total Potongan</th>
                             <th class="py-2.5 px-3 min-w-[165px] whitespace-nowrap">Keterangan Lembur</th>
                         </tr>
                     </thead>
@@ -326,55 +262,21 @@
                                         </div>
                                     </a>
                                 </td>
-                                <td class="py-2.5 px-3 text-right font-mono font-medium text-gray-800 whitespace-nowrap">
-                                    <div class="flex flex-col items-end gap-0.5">
-                                        <div class="inline-flex items-center gap-1.5">
-                                            <span>Rp {{ number_format($row['base_salary'], 0, ',', '.') }}</span>
-                                            @if($canEditSalary)
-                                                <button
-                                                    type="button"
-                                                    @click="openSalaryModal({{ json_encode([
-                                                        'employee_id' => $row['employee_id'],
-                                                        'name' => $row['name'],
-                                                        'employee_code' => $row['employee_code'],
-                                                        'position_name' => $row['position_name'],
-                                                        'base_salary' => $row['base_salary'],
-                                                        'default_base_salary' => $row['default_base_salary'] ?? $row['base_salary'],
-                                                        'has_salary_override' => $row['has_salary_override'] ?? false,
-                                                        'is_salary_snapshot' => $row['is_salary_snapshot'] ?? false,
-                                                        'salary_notes' => $row['salary_notes'] ?? '',
-                                                    ]) }})"
-                                                    class="px-1.5 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-[#0058A8] border border-blue-200 font-sans text-[9px] font-bold transition cursor-pointer"
-                                                    title="Edit gaji pokok {{ $row['name'] }} untuk {{ $payroll['period_label'] }}"
-                                                >
-                                                    Edit
-                                                </button>
-                                            @endif
-                                        </div>
-                                        @if($row['has_salary_override'] ?? false)
-                                            <span
-                                                class="font-sans text-[9px] font-bold px-1.5 py-0.5 rounded {{ ($row['is_salary_snapshot'] ?? false) ? 'bg-gray-100 text-gray-600' : 'bg-blue-50 text-[#0058A8]' }}"
-                                                title="{{ $row['salary_notes'] ?: 'Penyesuaian gaji pokok periode '.$payroll['period_label'] }}"
-                                            >
-                                                {{ ($row['is_salary_snapshot'] ?? false) ? 'Snapshot' : 'Khusus Periode' }}
-                                            </span>
-                                        @endif
-                                    </div>
-                                </td>
                                 <td class="py-2 px-2 text-center font-mono font-bold text-emerald-700 whitespace-nowrap">{{ $row['on_time_count'] }}</td>
+                                <td class="py-2 px-2 text-center font-mono font-bold text-indigo-700 whitespace-nowrap">{{ $row['duty_count'] ?? 0 }}</td>
                                 <td class="py-2 px-2 text-center font-mono text-gray-600 whitespace-nowrap">{{ $row['tolerance_compensated_count'] }}</td>
-                                <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ $row['tl_1_count'] > 0 ? 'text-amber-700 font-bold' : 'text-gray-400' }}">{{ $row['tl_1_count'] }}</td>
-                                <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ $row['tl_2_count'] > 0 ? 'text-rose-700 font-bold' : 'text-gray-400' }}">{{ $row['tl_2_count'] }}</td>
-                                <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ $row['tl_3_count'] > 0 ? 'text-rose-900 font-bold' : 'text-gray-400' }}">{{ $row['tl_3_count'] }}</td>
+                                <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ ($row['tl_psw_1_count'] ?? 0) > 0 ? 'text-amber-700 font-bold' : 'text-gray-400' }}">{{ $row['tl_psw_1_count'] ?? $row['tl_1_count'] }}</td>
+                                <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ ($row['tl_psw_2_count'] ?? 0) > 0 ? 'text-rose-700 font-bold' : 'text-gray-400' }}">{{ $row['tl_psw_2_count'] ?? $row['tl_2_count'] }}</td>
+                                <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ ($row['tl_psw_3_count'] ?? 0) > 0 ? 'text-rose-900 font-bold' : 'text-gray-400' }}">{{ $row['tl_psw_3_count'] ?? $row['tl_3_count'] }}</td>
+                                <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ ($row['lupa_absen_count'] ?? 0) > 3 ? 'text-rose-700 font-bold' : 'text-gray-500' }}">{{ $row['lupa_absen_count'] ?? 0 }}</td>
                                 <td class="py-2 px-2 text-center font-mono text-blue-700 font-medium whitespace-nowrap">{{ $row['leave_count'] }}</td>
                                 <td class="py-2 px-2 text-center font-mono whitespace-nowrap {{ $row['alpha_count'] > 0 ? 'text-red-700 font-bold' : 'text-gray-400' }}">{{ $row['alpha_count'] }}</td>
-                                
-                                <!-- Akumulasi 1 (TL) -->
+
+                                <!-- Akumulasi 1 (% TL) -->
                                 <td class="py-2.5 px-3 text-right font-mono bg-blue-50/20 border-x border-blue-100/60 whitespace-nowrap">
-                                    <div class="{{ $row['accumulation_1_tl_amount'] > 0 ? 'text-amber-700 font-bold' : 'text-gray-400' }}">
-                                        Rp {{ number_format($row['accumulation_1_tl_amount'], 0, ',', '.') }}
-                                    </div>
-                                    <div class="text-[9px] text-gray-500 font-mono">{{ number_format($row['accumulation_1_tl_percentage'], 1, ',', '.') }}%</div>
+                                    <span class="font-bold {{ $row['accumulation_1_tl_percentage'] > 0 ? 'text-amber-700' : 'text-gray-400' }}">
+                                        {{ number_format($row['accumulation_1_tl_percentage'], 1, ',', '.') }}%
+                                    </span>
                                 </td>
 
                                 <!-- Akumulasi 2 (Sanksi SP) -->
@@ -388,18 +290,14 @@
                                     @endif
                                 </td>
                                 <td class="py-2.5 px-3 text-right font-mono bg-amber-50/20 border-r border-amber-100/60 whitespace-nowrap">
-                                    <div class="{{ $row['accumulation_2_sanction_amount'] > 0 ? 'text-rose-700 font-bold' : 'text-gray-400' }}">
-                                        Rp {{ number_format($row['accumulation_2_sanction_amount'], 0, ',', '.') }}
-                                    </div>
-                                    <div class="text-[9px] text-gray-500 font-mono">{{ number_format($row['accumulation_2_sanction_percentage'], 1, ',', '.') }}%</div>
+                                    <span class="font-bold {{ $row['accumulation_2_sanction_percentage'] > 0 ? 'text-rose-700' : 'text-gray-400' }}">
+                                        {{ number_format($row['accumulation_2_sanction_percentage'], 1, ',', '.') }}%
+                                    </span>
                                 </td>
 
-                                <!-- Total & Net -->
-                                <td class="py-2.5 px-3 text-right font-mono font-bold whitespace-nowrap {{ $row['total_deduction_amount'] > 0 ? 'text-rose-700' : 'text-gray-400' }}">
-                                    Rp {{ number_format($row['total_deduction_amount'], 0, ',', '.') }}
-                                </td>
-                                <td class="py-2.5 px-3 text-right font-mono font-extrabold text-emerald-700 text-xs whitespace-nowrap">
-                                    Rp {{ number_format($row['net_salary'], 0, ',', '.') }}
+                                <!-- Total Persentase -->
+                                <td class="py-2.5 px-3 text-right font-mono font-extrabold whitespace-nowrap {{ $row['total_deduction_percentage'] > 0 ? 'text-rose-800' : 'text-emerald-700' }}">
+                                    {{ $row['total_potongan_display'] ?? number_format($row['total_deduction_percentage'], 1, ',', '.').'%' }}
                                 </td>
                                 <td class="py-2.5 px-3 text-[10px] whitespace-nowrap">
                                     @if($row['has_overtime_letter'] ?? false)
@@ -428,24 +326,26 @@
                             <td colspan="2" class="py-3 px-3 uppercase tracking-wider text-[10px] text-gray-700">
                                 Total Keseluruhan ({{ $totals['total_employees'] }} Personil)
                             </td>
-                            <td class="py-3 px-3 text-right font-mono text-gray-900">
-                                Rp {{ number_format($totals['total_base_salary'], 0, ',', '.') }}
-                            </td>
-                            <td colspan="7" class="py-3 px-2 text-center text-[10px] text-gray-500 font-normal">
-                                &mdash; Akumulasi 1 (TL) & Akumulasi 2 (SP) Terpisah &mdash;
-                            </td>
+                            <td class="py-3 px-2 text-center font-mono text-emerald-800">{{ $totals['total_on_time_count'] }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-indigo-700">{{ $totals['total_duty_count'] ?? 0 }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-gray-700">{{ $totals['total_tolerance_count'] }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-amber-800">{{ $totals['total_tl_psw_1_count'] ?? $totals['total_tl_1_count'] }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-rose-700">{{ $totals['total_tl_psw_2_count'] ?? $totals['total_tl_2_count'] }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-rose-900">{{ $totals['total_tl_psw_3_count'] ?? $totals['total_tl_3_count'] }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-gray-700">{{ $totals['total_lupa_count'] ?? 0 }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-blue-700">{{ $totals['total_leave_count'] }}</td>
+                            <td class="py-3 px-2 text-center font-mono text-red-700">{{ $totals['total_alpha_count'] }}</td>
                             <td class="py-3 px-3 text-right font-mono text-amber-700 bg-blue-50/30 border-x border-blue-100/60">
-                                Rp {{ number_format($totals['total_tl_deduction'], 0, ',', '.') }}
+                                {{ number_format($totals['total_tl_percentage'], 1, ',', '.') }}%
                             </td>
-                            <td class="bg-amber-50/30"></td>
+                            <td class="py-3 px-3 text-center text-[10px] text-gray-500 font-normal bg-amber-50/30">
+                                &mdash; Terpisah &mdash;
+                            </td>
                             <td class="py-3 px-3 text-right font-mono text-rose-700 bg-amber-50/30 border-r border-amber-100/60">
-                                Rp {{ number_format($totals['total_sp_deduction'], 0, ',', '.') }}
+                                {{ number_format($totals['total_sp_percentage'], 1, ',', '.') }}%
                             </td>
                             <td class="py-3 px-3 text-right font-mono font-extrabold text-rose-800">
-                                Rp {{ number_format($totals['total_deductions_amount'], 0, ',', '.') }}
-                            </td>
-                            <td class="py-3 px-3 text-right font-mono font-extrabold text-emerald-700 text-xs">
-                                Rp {{ number_format($totals['total_net_salary'], 0, ',', '.') }}
+                                {{ number_format($totals['total_deduction_percentage'], 1, ',', '.') }}%
                             </td>
                             <td class="py-3 px-3 text-[10px] text-[#0058A8] font-bold">
                                 {{ count($payroll['overtime_letter_employees'] ?? []) }} Ada Surat Tugas
@@ -513,7 +413,7 @@
         </div>
 
         @if($selectedEmployeeItem)
-            <!-- Per-User Daily Attendance & Deduction Breakdown -->
+            <!-- Per-User Daily Attendance & TL Percentage Breakdown -->
             <div class="bg-white border border-gray-200 rounded-2xl shadow-xs overflow-hidden">
                 <div class="p-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -521,31 +421,12 @@
                             Rincian Perhitungan Harian: {{ $selectedEmployeeItem['name'] }} ({{ count($dailyDetails) }} Hari)
                         </h3>
                         <p class="text-[11px] text-gray-500">
-                            Menampilkan detail keterlambatan harian &amp; potongan Akumulasi 1 untuk {{ $payroll['period_label'] }}
+                            Menampilkan detail keterlambatan harian &amp; persentase Akumulasi 1 (% TL) untuk {{ $payroll['period_label'] }}
                         </p>
                     </div>
-                    <div class="flex items-center gap-2 text-[11px] font-mono font-bold text-[#0058A8]">
-                        <span>Gaji Pokok: Rp {{ number_format($selectedEmployeeItem['base_salary'], 0, ',', '.') }}</span>
-                        @if($canEditSalary)
-                            <button
-                                type="button"
-                                @click="openSalaryModal({{ json_encode([
-                                    'employee_id' => $selectedEmployeeItem['employee_id'],
-                                    'name' => $selectedEmployeeItem['name'],
-                                    'employee_code' => $selectedEmployeeItem['employee_code'],
-                                    'position_name' => $selectedEmployeeItem['position_name'],
-                                    'base_salary' => $selectedEmployeeItem['base_salary'],
-                                    'default_base_salary' => $selectedEmployeeItem['default_base_salary'] ?? $selectedEmployeeItem['base_salary'],
-                                    'has_salary_override' => $selectedEmployeeItem['has_salary_override'] ?? false,
-                                    'is_salary_snapshot' => $selectedEmployeeItem['is_salary_snapshot'] ?? false,
-                                    'salary_notes' => $selectedEmployeeItem['salary_notes'] ?? '',
-                                ]) }})"
-                                class="px-2.5 py-1 rounded-lg bg-[#0058A8] hover:bg-blue-800 text-white font-sans text-[10px] font-bold transition cursor-pointer"
-                            >
-                                Edit Gaji
-                            </button>
-                        @endif
-                    </div>
+                    <span class="px-3 py-1 rounded-full bg-blue-50 text-[#0058A8] border border-blue-200 text-[11px] font-mono font-bold">
+                        Total % TL: {{ number_format($selectedEmployeeItem['accumulation_1_tl_percentage'], 1, ',', '.') }}%
+                    </span>
                 </div>
 
                 <div class="overflow-x-auto">
@@ -557,8 +438,7 @@
                                 <th class="py-2.5 px-3">Kategori TL</th>
                                 <th class="py-2.5 px-3 font-mono">Masuk</th>
                                 <th class="py-2.5 px-3 font-mono">Pulang</th>
-                                <th class="py-2.5 px-3 text-right">Potongan (%)</th>
-                                <th class="py-2.5 px-3 text-right">Potongan (Rp)</th>
+                                <th class="py-2.5 px-3 text-right">Persentase TL (%)</th>
                                 <th class="py-2.5 px-3">Keterangan</th>
                             </tr>
                         </thead>
@@ -575,153 +455,24 @@
                                     </td>
                                     <td class="py-2 px-3 font-mono whitespace-nowrap">{{ $detail['check_in_at'] }}</td>
                                     <td class="py-2 px-3 font-mono whitespace-nowrap">{{ $detail['check_out_at'] }}</td>
-                                    <td class="py-2 px-3 text-right font-mono whitespace-nowrap">
+                                    <td class="py-2 px-3 text-right font-mono font-bold whitespace-nowrap {{ ! $detail['is_exempted'] && $detail['deduction_percentage'] > 0 ? 'text-rose-700' : 'text-gray-400' }}">
                                         @if($detail['is_exempted'])
                                             <span class="text-emerald-700 font-bold">0% (Dispensasi)</span>
                                         @else
                                             {{ number_format($detail['deduction_percentage'], 1, ',', '.') }}%
                                         @endif
                                     </td>
-                                    <td class="py-2 px-3 text-right font-mono font-bold whitespace-nowrap {{ $detail['deduction_amount'] > 0 ? 'text-rose-700' : 'text-gray-400' }}">
-                                        Rp {{ number_format($detail['deduction_amount'], 0, ',', '.') }}
-                                    </td>
                                     <td class="py-2 px-3 text-gray-600">{{ $detail['notes'] }}</td>
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="8" class="py-6 text-center text-gray-400">
+                                    <td colspan="7" class="py-6 text-center text-gray-400">
                                         Belum ada catatan presensi untuk pegawai ini pada periode {{ $payroll['period_label'] }}.
                                     </td>
                                 </tr>
                             @endforelse
                         </tbody>
                     </table>
-                </div>
-            </div>
-        @endif
-
-        {{-- Interactive Modal: Edit Base Salary for Period --}}
-        @if($canEditSalary)
-            <div
-                x-show="salaryModal !== null"
-                x-cloak
-                style="display: none;"
-                class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-                @click.self="if (!salaryLoading) salaryModal = null"
-            >
-                <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4 text-xs">
-                    <div class="flex items-start justify-between gap-2 border-b border-gray-100 pb-2.5">
-                        <div>
-                            <h4 class="font-extrabold text-gray-900 text-sm">Edit Gaji Pokok Periode</h4>
-                            <p class="text-[11px] text-gray-500 mt-0.5">Periode {{ $payroll['period_label'] }}</p>
-                        </div>
-                        <button type="button" @click="if (!salaryLoading) salaryModal = null" class="text-gray-400 hover:text-gray-700 font-bold cursor-pointer">✕</button>
-                    </div>
-
-                    <div class="bg-blue-50/70 border border-blue-200 rounded-xl p-3 space-y-1">
-                        <div class="flex items-center justify-between gap-2">
-                            <span class="font-extrabold text-gray-900" x-text="salaryModal?.name"></span>
-                            <span class="text-[10px] font-mono text-gray-600" x-text="salaryModal?.employee_code"></span>
-                        </div>
-                        <p class="text-[11px] text-[#0058A8] font-semibold" x-text="salaryModal?.position_name"></p>
-                        <p class="text-[11px] text-gray-600">
-                            Gaji Pokok Master Default:
-                            <strong class="font-mono text-gray-900" x-text="'Rp ' + Number(salaryModal?.default_base_salary || 0).toLocaleString('id-ID')"></strong>
-                        </p>
-                    </div>
-
-                    <div x-show="salaryError" class="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-2.5 text-[11px] font-semibold" x-text="salaryError"></div>
-
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-700 mb-1">
-                            Nominal Gaji Pokok Baru (Rp) <span class="text-rose-500">*</span>
-                        </label>
-                        <input
-                            type="number"
-                            min="1"
-                            step="1000"
-                            x-model="salaryAmount"
-                            placeholder="Contoh: 3500000"
-                            class="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs font-mono font-bold focus:border-[#0058A8] focus:ring-[#0058A8]"
-                        >
-                        <p class="text-[11px] font-mono font-bold text-emerald-700 mt-1" x-text="'Pratinjau: ' + formattedSalaryPreview()"></p>
-                    </div>
-
-                    <div class="space-y-2">
-                        <span class="block text-[11px] font-bold text-gray-700">Cakupan Perubahan</span>
-
-                        <label class="flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition" :class="!salaryApplyAsDefault ? 'bg-blue-50/60 border-[#0058A8]' : 'bg-gray-50 border-gray-200'">
-                            <input
-                                type="radio"
-                                name="salary_scope"
-                                :checked="!salaryApplyAsDefault"
-                                @change="salaryApplyAsDefault = false"
-                                class="mt-0.5 text-[#0058A8] focus:ring-[#0058A8]"
-                            >
-                            <span class="text-[11px] text-gray-800 leading-snug">
-                                <strong>Hanya untuk {{ $payroll['period_label'] }}</strong>
-                                <span class="block text-[10px] text-gray-500 mt-0.5">Mengubah gaji pokok bulan ini saja; bulan sebelum &amp; sesudahnya tidak berubah.</span>
-                            </span>
-                        </label>
-
-                        <label class="flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition" :class="salaryApplyAsDefault ? 'bg-blue-50/60 border-[#0058A8]' : 'bg-gray-50 border-gray-200'">
-                            <input
-                                type="radio"
-                                name="salary_scope"
-                                :checked="salaryApplyAsDefault"
-                                @change="salaryApplyAsDefault = true"
-                                class="mt-0.5 text-[#0058A8] focus:ring-[#0058A8]"
-                            >
-                            <span class="text-[11px] text-gray-800 leading-snug">
-                                <strong>Berlaku mulai {{ $payroll['period_label'] }} &amp; perbarui gaji default</strong>
-                                <span class="block text-[10px] text-gray-500 mt-0.5">Bulan berikutnya ikut memakai nominal baru; bulan sebelumnya otomatis di-snapshot agar tetap aman.</span>
-                            </span>
-                        </label>
-                    </div>
-
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-700 mb-1">Catatan Perubahan (Opsional)</label>
-                        <input
-                            type="text"
-                            maxlength="255"
-                            x-model="salaryNotes"
-                            placeholder="Contoh: Penyesuaian honorarium kontrak tahun 2027"
-                            class="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs focus:border-[#0058A8] focus:ring-[#0058A8]"
-                        >
-                    </div>
-
-                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-100">
-                        <div>
-                            <button
-                                type="button"
-                                x-show="salaryModal?.has_salary_override"
-                                @click="resetSalaryOverride()"
-                                :disabled="salaryLoading"
-                                class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                            >
-                                Kembalikan ke Default
-                            </button>
-                        </div>
-                        <div class="flex items-center gap-2">
-                            <button
-                                type="button"
-                                @click="if (!salaryLoading) salaryModal = null"
-                                :disabled="salaryLoading"
-                                class="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 font-bold text-gray-700 cursor-pointer disabled:opacity-50"
-                            >
-                                Batal
-                            </button>
-                            <button
-                                type="button"
-                                @click="saveSalary()"
-                                :disabled="salaryLoading"
-                                class="px-4 py-2 rounded-xl bg-[#0058A8] hover:bg-blue-800 text-white font-bold shadow-xs cursor-pointer disabled:opacity-50"
-                            >
-                                <span x-show="!salaryLoading">Simpan Gaji</span>
-                                <span x-show="salaryLoading">Menyimpan...</span>
-                            </button>
-                        </div>
-                    </div>
                 </div>
             </div>
         @endif

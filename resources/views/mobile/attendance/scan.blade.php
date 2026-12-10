@@ -90,7 +90,57 @@
             </p>
         </div>
 
-        @if(isset($todayAttendance) && $todayAttendance && $todayAttendance->check_in_at && ! $todayAttendance->check_out_at)
+        @if(session('success'))
+            <div class="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 font-semibold shadow-2xs">
+                {{ session('success') }}
+            </div>
+        @endif
+
+        @if(session('error'))
+            <div class="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-900 font-semibold shadow-2xs">
+                {{ session('error') }}
+            </div>
+        @endif
+
+        @if($errors->any())
+            <div class="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-900 space-y-1 shadow-2xs">
+                <p class="font-bold">Gagal mengirim Surat Tugas:</p>
+                <ul class="list-disc list-inside text-[11px]">
+                    @foreach($errors->all() as $err)
+                        <li>{{ $err }}</li>
+                    @endforeach
+                </ul>
+            </div>
+        @endif
+
+        @if(isset($todayAttendance) && $todayAttendance && $todayAttendance->isDutyAssignment())
+        <!-- Surat Tugas Recorded Banner -->
+        <div class="bg-indigo-50/90 border border-indigo-200 rounded-2xl p-5 text-center space-y-3 shadow-sm">
+            <div class="w-12 h-12 mx-auto rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
+            </div>
+            <div class="space-y-1">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-indigo-600 text-white">Surat Tugas (ST) &bull; Terhitung Hadir</span>
+                <h4 class="font-bold text-indigo-950 text-sm">Presensi Surat Tugas Tercatat</h4>
+                @if($todayAttendance->duty_letter_number)
+                    <p class="text-xs font-mono font-bold text-indigo-900">Nomor: {{ $todayAttendance->duty_letter_number }}</p>
+                @endif
+                <p class="text-xs text-indigo-800 leading-relaxed">
+                    {{ $todayAttendance->notes ?? 'Melaksanakan tugas kedinasan sesuai Surat Tugas resmi (0% potongan).' }}
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+                @if($dutyLetterUrl)
+                    <a href="{{ $dutyLetterUrl }}" target="_blank" class="inline-flex items-center justify-center px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition">
+                        Lihat Bukti Surat Tugas
+                    </a>
+                @endif
+                <a href="{{ route('mobile.home') }}" class="inline-flex items-center justify-center px-4 py-2 bg-white text-indigo-800 text-xs font-semibold rounded-xl border border-indigo-300 shadow-sm hover:bg-indigo-50">
+                    Kembali ke Beranda
+                </a>
+            </div>
+        </div>
+        @elseif(isset($todayAttendance) && $todayAttendance && $todayAttendance->check_in_at && ! $todayAttendance->check_out_at)
             @if(! $canCheckOut)
             <!-- Locked Until Scheduled End Time Banner (Milestone 2 - Poin 1) -->
             <div class="bg-blue-50/90 border border-blue-200 rounded-2xl p-5 text-center space-y-3 shadow-sm">
@@ -718,6 +768,113 @@
         </div>
         </div>
         @endif
+
+        <!-- Surat Tugas (ST) Upload Trigger & Modal (Available when employee has an assignment / out-of-office duty) -->
+        <div
+            x-data="{
+                showDutyModal: {{ $errors->has('duty_letter') || $errors->has('start_date') || $errors->has('end_date') || $errors->has('notes') ? 'true' : 'false' }},
+                dragOver: false,
+                dutyFileName: ''
+            }"
+            class="bg-white rounded-2xl shadow-sm border border-indigo-100 p-4 space-y-3"
+        >
+            <div class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
+                    </div>
+                    <div class="min-w-0">
+                        <h4 class="font-bold text-gray-900 text-xs leading-tight">Presensi Surat Tugas (ST)</h4>
+                        <p class="text-[11px] text-gray-500 leading-tight mt-0.5">Tetap dihitung hadir tanpa absen masuk/pulang dengan upload bukti Surat Tugas.</p>
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    @click="showDutyModal = true"
+                    class="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-[11px] shadow-xs transition shrink-0 cursor-pointer"
+                >
+                    Upload ST
+                </button>
+            </div>
+
+            <!-- Surat Tugas Upload Modal -->
+            <div
+                x-show="showDutyModal"
+                x-cloak
+                class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+            >
+                <div
+                    @click.away="showDutyModal = false"
+                    class="bg-white rounded-3xl shadow-2xl border border-gray-100 max-w-sm w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+                >
+                    <div class="flex items-center justify-between border-b border-gray-100 pb-3">
+                        <div>
+                            <h3 class="font-extrabold text-sm text-gray-900">Upload Bukti Surat Tugas (ST)</h3>
+                            <p class="text-[10px] text-gray-500">Presensi dianggap hadir &bull; Wajib melampirkan bukti ST</p>
+                        </div>
+                        <button type="button" @click="showDutyModal = false" class="text-gray-400 hover:text-gray-600 p-1 cursor-pointer">✕</button>
+                    </div>
+
+                    <form
+                        action="{{ route('mobile.attendance.duty-assignment') }}"
+                        method="POST"
+                        enctype="multipart/form-data"
+                        class="space-y-3"
+                    >
+                        @csrf
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <div>
+                                <label for="st_start_date" class="block text-[11px] font-bold text-gray-700 mb-1">Tanggal Mulai <span class="text-rose-500">*</span></label>
+                                <input type="date" id="st_start_date" name="start_date" value="{{ old('start_date', now()->timezone('Asia/Jakarta')->toDateString()) }}" required class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">
+                            </div>
+                            <div>
+                                <label for="st_end_date" class="block text-[11px] font-bold text-gray-700 mb-1">Tanggal Selesai <span class="text-rose-500">*</span></label>
+                                <input type="date" id="st_end_date" name="end_date" value="{{ old('end_date', now()->timezone('Asia/Jakarta')->toDateString()) }}" required class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label for="st_letter_number" class="block text-[11px] font-bold text-gray-700 mb-1">Nomor Surat Tugas (Opsional)</label>
+                            <input type="text" id="st_letter_number" name="duty_letter_number" value="{{ old('duty_letter_number') }}" placeholder="Contoh: ST-123/WPB.08/2026" class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">
+                        </div>
+
+                        <div>
+                            <label for="st_notes" class="block text-[11px] font-bold text-gray-700 mb-1">Uraian Tugas <span class="text-rose-500">*</span></label>
+                            <textarea id="st_notes" name="notes" rows="2" required placeholder="Tuliskan kegiatan sesuai Surat Tugas..." class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">{{ old('notes') }}</textarea>
+                        </div>
+
+                        <div>
+                            <label class="block text-[11px] font-bold text-gray-700 mb-1">Bukti Surat Tugas (PDF/JPG/PNG, Wajib) <span class="text-rose-500">*</span></label>
+                            <label
+                                @dragover.prevent="dragOver = true"
+                                @dragleave.prevent="dragOver = false"
+                                @drop.prevent="dragOver = false; if ($event.dataTransfer.files.length) { $refs.dutyInput.files = $event.dataTransfer.files; dutyFileName = $event.dataTransfer.files[0].name; }"
+                                :class="dragOver ? 'border-indigo-500 bg-indigo-50' : 'border-gray-300 bg-gray-50 hover:border-indigo-400'"
+                                class="flex flex-col items-center justify-center p-4 border-2 border-dashed rounded-2xl cursor-pointer text-center transition"
+                            >
+                                <svg class="w-6 h-6 text-indigo-600 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
+                                <span class="text-xs font-semibold text-gray-700" x-text="dutyFileName || 'Tarik & lepas file atau klik Browse'"></span>
+                                <span class="text-[10px] text-gray-400 mt-0.5">Maksimal 5 MB (PDF, JPG, PNG)</span>
+                                <input
+                                    x-ref="dutyInput"
+                                    type="file"
+                                    name="duty_letter"
+                                    accept=".pdf,.jpg,.jpeg,.png"
+                                    required
+                                    @change="if ($event.target.files.length) { dutyFileName = $event.target.files[0].name; }"
+                                    class="hidden"
+                                >
+                            </label>
+                        </div>
+
+                        <div class="pt-2 flex items-center gap-2">
+                            <button type="button" @click="showDutyModal = false" class="flex-1 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs rounded-xl cursor-pointer">Batal</button>
+                            <button type="submit" class="flex-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-md cursor-pointer">Simpan Presensi ST</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
 
         <!-- Fallback Emergency Modal (FR-209 / US-501) -->
         <div 

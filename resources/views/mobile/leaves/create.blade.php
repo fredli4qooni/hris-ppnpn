@@ -23,7 +23,7 @@
             <ul class="list-disc list-inside space-y-1 text-gray-600 pl-1 leading-relaxed text-[11px]">
                 <li>Maksimal durasi per pengajuan adalah <strong>3 hari kerja berturut-turut</strong>.</li>
                 <li>Saldo kuota cuti tahunan Anda: <strong class="text-[#0058A8]">{{ $employee->leave_quota_balance }} Hari</strong>.</li>
-                <li>Pengajuan <strong>Izin Sakit</strong> wajib menyertakan surat keterangan dokter (JPG/PNG/PDF max 2MB).</li>
+                <li>Pengajuan <strong>Izin Sakit</strong> wajib menyertakan surat dokter, dan <strong>Izin Tugas Kedinasan (Surat Tugas)</strong> wajib menyertakan bukti surat tugas (JPG/PNG/PDF max 2MB).</li>
             </ul>
         </div>
 
@@ -135,7 +135,7 @@
                     accept=".jpg,.jpeg,.png,.pdf" 
                     class="w-full text-xs rounded-xl border-gray-200 focus:border-[#0058A8] bg-gray-50/50 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-[#0058A8] hover:file:bg-blue-100"
                 >
-                <p class="text-[10px] text-gray-400 mt-1">Format: JPG, PNG, atau PDF (maksimal 2 MB). Wajib untuk izin sakit.</p>
+                <p class="text-[10px] text-gray-400 mt-1">Format: JPG, PNG, atau PDF (maksimal 2 MB). Wajib untuk Izin Sakit &amp; Surat Tugas.</p>
                 @error('attachment')
                     <p class="text-[11px] text-rose-600 mt-1">{{ $message }}</p>
                 @enderror

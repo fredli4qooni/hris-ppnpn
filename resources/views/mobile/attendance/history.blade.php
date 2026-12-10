@@ -137,6 +137,7 @@
                 @foreach($calendarDays as $cell)
                     @php
                         $cellClasses = match($cell['state']) {
+                            'duty' => 'bg-indigo-50/90 border-indigo-300 hover:border-indigo-500',
                             'on_time' => 'bg-emerald-50/90 border-emerald-200 hover:border-emerald-400',
                             'tolerance' => 'bg-amber-50/90 border-amber-300 hover:border-amber-500',
                             'late' => 'bg-rose-50/90 border-rose-300 hover:border-rose-500',
@@ -146,6 +147,7 @@
                         };
                         $todayRing = $cell['is_today'] ? 'ring-2 ring-[#0058A8] border-[#0058A8]' : '';
                         $inColor = match($cell['state']) {
+                            'duty' => 'text-indigo-700',
                             'on_time' => 'text-emerald-700',
                             'tolerance' => 'text-amber-700',
                             'late' => 'text-rose-600',
@@ -224,6 +226,7 @@
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Tepat</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Toleransi</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>TL/PSW</span>
+                    <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-indigo-600 text-white text-[8px] font-extrabold leading-tight">ST</span>Surat Tugas</span>
                     <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-red-600 text-white text-[8px] font-extrabold leading-tight">LN</span>Libur Nasional</span>
                     <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-orange-500 text-white text-[8px] font-extrabold leading-tight">CB</span>Cuti Bersama</span>
                 </div>
@@ -428,7 +431,10 @@
                             // Status Masuk Formatting
                             $inStatusBadgeClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
                             $inStatusLabel = 'Tepat Waktu';
-                            if ($att->isTolerance()) {
+                            if ($att->isDutyAssignment()) {
+                                $inStatusBadgeClass = 'bg-indigo-50 text-indigo-800 border-indigo-200';
+                                $inStatusLabel = 'Surat Tugas (ST)';
+                            } elseif ($att->isTolerance()) {
                                 $inStatusBadgeClass = 'bg-amber-50 text-amber-800 border-amber-200';
                                 $inStatusLabel = 'Toleransi (+'.$att->late_minutes.'m)';
                             } elseif ($att->isLateTl()) {
@@ -689,10 +695,20 @@
                     </div>
                 </div>
 
-                <!-- Notes Banner -->
+                <!-- Notes & Surat Tugas Proof Banner -->
                 <div class="p-3 bg-blue-50/70 border border-blue-200/80 rounded-xl text-xs text-blue-900 leading-relaxed">
                     <span class="font-bold block text-[11px] text-blue-950">Catatan:</span>
                     <span x-text="selectedItem?.notes || 'Presensi tercatat.'"></span>
+                </div>
+
+                <div x-show="selectedItem?.duty_letter_url">
+                    <a
+                        :href="selectedItem?.duty_letter_url"
+                        target="_blank"
+                        class="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5"
+                    >
+                        <span>Lihat Bukti Surat Tugas</span>
+                    </a>
                 </div>
 
                 <!-- Close Button -->

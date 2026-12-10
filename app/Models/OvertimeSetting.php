@@ -54,12 +54,12 @@ class OvertimeSetting extends Model
             'unit_code' => 'WPB.0801',
             'satker_name' => 'Kantor Wilayah Direktorat Jenderal Perbendaharaan Provinsi Lampung',
             'proposer_name' => 'Mas Yudha',
-            'signer_name' => 'Pak Dedi',
-            'signer_title' => 'Kepala Bagian Umum',
-            'signer_nip' => '196908021989121002',
-            'ppk_name' => 'Pak Dedi',
-            'ppk_title' => 'Pejabat Pembuat Komitmen (PPK)',
-            'ppk_nip' => '196908021989121002',
+            'signer_name' => 'Dedi Supriadi',
+            'signer_title' => 'Kepala Subbag TU dan RT',
+            'signer_nip' => '198310262006021004',
+            'ppk_name' => 'Dedi Supriadi',
+            'ppk_title' => 'Kepala Subbag TU dan RT',
+            'ppk_nip' => '198310262006021004',
             'spk_number' => 'SPK-20/WPB.08/PPK/2025',
             'spkl_sequence_start' => 1,
             'sptpl_sequence_start' => 1,
@@ -74,7 +74,7 @@ class OvertimeSetting extends Model
 
     public function getPpkTitle(): string
     {
-        return filled($this->ppk_title) ? (string) $this->ppk_title : 'Pejabat Pembuat Komitmen (PPK)';
+        return filled($this->ppk_title) ? (string) $this->ppk_title : 'Kepala Subbag TU dan RT';
     }
 
     public function getPpkNip(): ?string

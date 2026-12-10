@@ -96,6 +96,7 @@
                 @endfor
                 <th>Kerja</th>
                 <th>Libur</th>
+                <th>&ge; 2 Jam</th>
                 <th>Surat</th>
                 <th>Tanpa Surat</th>
                 <th>Total</th>
@@ -111,7 +112,7 @@
                     @for($d = 1; $d <= $recap['days_in_month']; $d++)
                         @php
                             $dayCell = $row['days'][$d];
-                            $hrs = (float) $dayCell['total_hours'];
+                            $hrs = (int) $dayCell['total_hours'];
                             $status = $dayCell['status'] ?? 'NONE';
                             $meta = $calendarDays[$d] ?? null;
                             $cls = match (true) {
@@ -126,15 +127,37 @@
                         @endphp
                         <td class="{{ $cls }}">{{ $hrs > 0 ? $hrs : '' }}</td>
                     @endfor
-                    <td>{{ (float) $row['workday_hours'] }}</td>
-                    <td>{{ (float) $row['holiday_hours'] }}</td>
-                    <td>{{ (float) $row['hours_with_letter'] }}</td>
-                    <td>{{ (float) $row['hours_without_letter'] }}</td>
-                    <td><strong>{{ (float) $row['total_hours'] }}</strong></td>
+                    <td>{{ (int) $row['workday_hours'] }}</td>
+                    <td>{{ (int) $row['holiday_hours'] }}</td>
+                    <td>{{ (int) ($row['meal_eligible_days'] ?? 0) }}</td>
+                    <td>{{ (int) $row['hours_with_letter'] }}</td>
+                    <td>{{ (int) $row['hours_without_letter'] }}</td>
+                    <td><strong>{{ (int) $row['total_hours'] }}</strong></td>
                     <td class="left">{{ $row['overtime_status_label'] }}</td>
                 </tr>
             @endforeach
         </tbody>
+        <tfoot>
+            <tr style="background: #f3f4f6; font-weight: bold;">
+                <td colspan="2" class="left">Jumlah Orang Lembur / Total</td>
+                @for($d = 1; $d <= $recap['days_in_month']; $d++)
+                    @php
+                        $dayEmpCount = count(array_filter(
+                            $recap['items'] ?? [],
+                            fn (array $itemRow): bool => ((int) ($itemRow['days'][$d]['total_hours'] ?? 0)) > 0
+                        ));
+                    @endphp
+                    <td>{{ $dayEmpCount }}</td>
+                @endfor
+                <td>{{ (int) collect($recap['items'])->sum('workday_hours') }}</td>
+                <td>{{ (int) collect($recap['items'])->sum('holiday_hours') }}</td>
+                <td>{{ (int) ($recap['totals']['total_meal_eligible_days'] ?? 0) }}</td>
+                <td>{{ (int) ($recap['totals']['total_hours_with_letter'] ?? 0) }}</td>
+                <td>{{ (int) ($recap['totals']['total_hours_without_letter'] ?? 0) }}</td>
+                <td>{{ (int) ($recap['totals']['total_hours'] ?? 0) }}</td>
+                <td class="left">-</td>
+            </tr>
+        </tfoot>
     </table>
 
     @if(count($monthHolidays) > 0)

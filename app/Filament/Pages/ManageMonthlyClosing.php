@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages;
 
+use App\Filament\Actions\CreateDutyAssignmentAction;
 use App\Models\Employee;
 use App\Models\MonthlyPeriodClosing;
 use App\Models\OvertimeSetting;
@@ -26,7 +27,7 @@ class ManageMonthlyClosing extends Page
 
     protected static ?string $navigationLabel = 'Kalkulator Rekapitulasi';
 
-    protected static ?string $title = 'Pratinjau & Penguncian Rekapitulasi Penggajian';
+    protected static ?string $title = 'Pratinjau & Penguncian Rekapitulasi Kehadiran & TL';
 
     protected static ?int $navigationSort = 2;
 
@@ -213,12 +214,14 @@ class ManageMonthlyClosing extends Page
     protected function getHeaderActions(): array
     {
         return [
+            CreateDutyAssignmentAction::make(),
+
             Action::make('configure_ppk')
                 ->label('Atur Pejabat Pembuat (PPK)')
                 ->icon(Heroicon::OutlinedUserCircle)
                 ->color('gray')
                 ->modalHeading('Pengaturan Pejabat Pembuat Komitmen (PPK) & SPK')
-                ->modalDescription('Nama, jabatan, NIP pejabat pembuat, dan nomor SPK ini akan tampil otomatis pada dokumen PDF dan Excel Rekapitulasi Penggajian.')
+                ->modalDescription('Nama, jabatan, NIP pejabat pembuat, dan nomor SPK ini akan tampil otomatis pada dokumen PDF dan Excel Rekapitulasi Kehadiran.')
                 ->visible(fn (): bool => $this->canEditSalary())
                 ->fillForm(function (): array {
                     $settings = OvertimeSetting::current();
@@ -232,21 +235,21 @@ class ManageMonthlyClosing extends Page
                 })
                 ->schema([
                     TextInput::make('ppk_name')
-                        ->label('Nama Pejabat Pembuat (PPK)')
+                        ->label('Nama Pejabat Penandatangan')
                         ->required()
                         ->maxLength(150)
-                        ->placeholder('Contoh: Pak Dedi'),
+                        ->placeholder('Dedi Supriadi'),
 
                     TextInput::make('ppk_title')
                         ->label('Jabatan Penandatangan')
                         ->required()
                         ->maxLength(150)
-                        ->placeholder('Pejabat Pembuat Komitmen (PPK)'),
+                        ->placeholder('Kepala Subbag TU dan RT'),
 
                     TextInput::make('ppk_nip')
-                        ->label('NIP Pejabat Pembuat (Opsional)')
+                        ->label('NIP Pejabat Penandatangan (Opsional)')
                         ->maxLength(50)
-                        ->placeholder('Contoh: 196908021989121002'),
+                        ->placeholder('198310262006021004'),
 
                     TextInput::make('spk_number')
                         ->label('Nomor SPK Acuan')
@@ -264,13 +267,13 @@ class ManageMonthlyClosing extends Page
 
                     Notification::make()
                         ->title('Pejabat Pembuat (PPK) Disimpan')
-                        ->body('Data penandatangan PDF/Excel Rekapitulasi Penggajian berhasil diperbarui.')
+                        ->body('Data penandatangan PDF/Excel Rekapitulasi Kehadiran berhasil diperbarui.')
                         ->success()
                         ->send();
                 }),
 
             Action::make('export_excel')
-                ->label('Unduh Excel (.csv)')
+                ->label('Unduh Excel (.xlsx)')
                 ->icon(Heroicon::OutlinedDocumentArrowDown)
                 ->color('success')
                 ->url(fn (): string => route('admin.payroll.export-excel', [
@@ -294,12 +297,12 @@ class ManageMonthlyClosing extends Page
                 ->icon(Heroicon::OutlinedLockClosed)
                 ->color('danger')
                 ->requiresConfirmation()
-                ->modalHeading('Kunci & Tutup Periode Penggajian')
-                ->modalDescription('Apakah Anda yakin ingin mengunci periode ini? Seluruh absensi, perizinan, gaji pokok bulan ini, dan pemotongan pada bulan ini akan berstatus READ ONLY permanen.')
+                ->modalHeading('Kunci & Tutup Periode Rekapitulasi')
+                ->modalDescription('Apakah Anda yakin ingin mengunci periode ini? Seluruh absensi, perizinan, dan perhitungan persentase TL pada bulan ini akan berstatus READ ONLY permanen.')
                 ->schema([
                     Textarea::make('notes')
                         ->label('Catatan Penutupan (Opsional)')
-                        ->placeholder('Catatan pengesahan penutupan periode penggajian'),
+                        ->placeholder('Catatan pengesahan penutupan periode rekapitulasi'),
                 ])
                 ->action(function (array $data): void {
                     /** @var User $user */
@@ -326,7 +329,7 @@ class ManageMonthlyClosing extends Page
                 ->color('warning')
                 ->requiresConfirmation()
                 ->modalHeading('Otorisasi Pembukaan Kunci Periode (Super Admin)')
-                ->modalDescription('Membuka kunci periode akan memungkinkan perubahan absensi dan gaji periode kembali. Tindakan ini wajib memiliki alasan kedinasan yang jelas dan akan dicatat pada audit log.')
+                ->modalDescription('Membuka kunci periode akan memungkinkan perubahan dan koreksi absensi periode kembali. Tindakan ini wajib memiliki alasan kedinasan yang jelas dan akan dicatat pada audit log.')
                 ->schema([
                     Textarea::make('reopen_reason')
                         ->label('Alasan Resmi Pembukaan Kunci')

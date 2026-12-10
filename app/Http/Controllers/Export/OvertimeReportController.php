@@ -3,20 +3,24 @@
 namespace App\Http\Controllers\Export;
 
 use App\Http\Controllers\Controller;
+use App\Models\MonthlyPeriodClosing;
 use App\Models\OvertimeMasterOrder;
 use App\Models\OvertimeRequest;
 use App\Models\OvertimeSetting;
 use App\Models\User;
+use App\Services\OvertimeRecapExcelBuilder;
 use App\Services\OvertimeService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class OvertimeReportController extends Controller
 {
     public function __construct(
-        protected OvertimeService $overtimeService
+        protected OvertimeService $overtimeService,
+        protected OvertimeRecapExcelBuilder $excelBuilder
     ) {}
 
     /**
@@ -85,7 +89,41 @@ class OvertimeReportController extends Controller
     }
 
     /**
-     * Export monthly overtime recapitulation CSV (hours & status only, no tariff).
+     * Render all approved SPTPL documents in a single monthly print bundle.
+     */
+    public function printMonthlySptplBundle(Request $request): View
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user || (! $user->hasRole('admin') && ! $user->hasRole('atasan') && ! $user->hasRole('supervisor'))) {
+            abort(403);
+        }
+
+        $year = (int) $request->input('year', now('Asia/Jakarta')->year);
+        $month = (int) $request->input('month', now('Asia/Jakarta')->month);
+        $monthName = MonthlyPeriodClosing::MONTH_NAMES[$month] ?? (string) $month;
+
+        $requests = OvertimeRequest::with(['items.employee.position', 'proposer', 'approver', 'masterOrder'])
+            ->where('request_type', OvertimeRequest::TYPE_WITH_LETTER)
+            ->where('status', OvertimeRequest::STATUS_APPROVED)
+            ->whereYear('start_date', $year)
+            ->whereMonth('start_date', $month)
+            ->orderBy('start_date')
+            ->orderBy('sequence_number')
+            ->get();
+
+        return view('exports.overtime-sptpl-bundle-pdf', [
+            'requests' => $requests,
+            'year' => $year,
+            'month' => $month,
+            'periodLabel' => "{$monthName} {$year}",
+            'settings' => OvertimeSetting::current(),
+        ]);
+    }
+
+    /**
+     * Export monthly overtime recapitulation as multi-sheet `.xlsx` aligned with `template/Format Lembur PPNPN.xlsx`
+     * (hours, >= 2h meal-eligible days, activity descriptions, & potential/SPTPL breakdown; no Rupiah tariffs).
      */
     public function exportRecapExcel(Request $request): StreamedResponse
     {
@@ -97,44 +135,28 @@ class OvertimeReportController extends Controller
 
         $year = (int) $request->input('year', now('Asia/Jakarta')->year);
         $month = (int) $request->input('month', now('Asia/Jakarta')->month);
+        $rawScope = (string) $request->input('scope', 'all');
+        $scope = in_array($rawScope, ['all', 'potential', 'sptpl'], true) ? $rawScope : 'all';
+
         $recap = $this->overtimeService->getMonthlyOvertimeRecap($year, $month);
+        $settings = OvertimeSetting::current();
 
-        $fileName = "Rekap_Lembur_PPNPN_{$year}_{$month}.csv";
+        $fileName = match ($scope) {
+            'potential' => "Potensi_Lembur_PPNPN_{$year}_{$month}.xlsx",
+            'sptpl' => "SPTPL_Lembur_PPNPN_{$year}_{$month}.xlsx",
+            default => "Rekap_Lembur_PPNPN_{$year}_{$month}.xlsx",
+        };
 
-        return response()->streamDownload(function () use ($recap): void {
-            $handle = fopen('php://output', 'w');
-            fprintf($handle, chr(0xEF).chr(0xBB).chr(0xBF));
+        $spreadsheet = $this->excelBuilder->build($recap, $settings, $scope);
 
-            fputcsv($handle, ['KEMENTERIAN KEUANGAN REPUBLIK INDONESIA']);
-            fputcsv($handle, ['KANTOR WILAYAH DIREKTORAT JENDERAL PERBENDAHARAAN PROVINSI LAMPUNG']);
-            fputcsv($handle, ["REKAPITULASI JAM LEMBUR PPNPN - {$recap['month_name']} {$recap['year']}"]);
-            fputcsv($handle, []);
-
-            $headers = ['No', 'NIP / Kode', 'Nama Pegawai', 'Jabatan'];
-            for ($d = 1; $d <= $recap['days_in_month']; $d++) {
-                $headers[] = (string) $d;
-            }
-            $headers = array_merge($headers, ['Jam Hari Kerja', 'Jam Hari Libur', 'Jam Dengan Surat', 'Jam Tanpa Surat', 'Total Jam', 'Status Surat Tugas']);
-            fputcsv($handle, $headers);
-
-            $no = 1;
-            foreach ($recap['items'] as $row) {
-                $line = [$no++, $row['employee_code'], $row['name'], $row['position_name']];
-                for ($d = 1; $d <= $recap['days_in_month']; $d++) {
-                    $hrs = (float) $row['days'][$d]['total_hours'];
-                    $line[] = $hrs > 0 ? (string) $hrs : '0';
-                }
-                $line[] = (string) $row['workday_hours'];
-                $line[] = (string) $row['holiday_hours'];
-                $line[] = (string) $row['hours_with_letter'];
-                $line[] = (string) $row['hours_without_letter'];
-                $line[] = (string) $row['total_hours'];
-                $line[] = $row['overtime_status_label'];
-                fputcsv($handle, $line);
-            }
-
-            fclose($handle);
-        }, $fileName, ['Content-Type' => 'text/csv; charset=UTF-8']);
+        return response()->streamDownload(function () use ($spreadsheet): void {
+            $writer = new Xlsx($spreadsheet);
+            $writer->save('php://output');
+        }, $fileName, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => "attachment; filename=\"{$fileName}\"",
+            'Cache-Control' => 'max-age=0',
+        ]);
     }
 
     /**

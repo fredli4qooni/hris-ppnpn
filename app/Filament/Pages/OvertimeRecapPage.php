@@ -40,6 +40,8 @@ class OvertimeRecapPage extends Page
 
     public ?int $selectedEmployeeId = null;
 
+    public string $selectedFilter = 'all';
+
     public TemporaryUploadedFile|string|null $sptplAttachment = null;
 
     public function clearSptplAttachment(): void
@@ -53,6 +55,8 @@ class OvertimeRecapPage extends Page
         $this->selectedMonth = (int) request('month', now('Asia/Jakarta')->month);
         $reqEmp = request('employee_id');
         $this->selectedEmployeeId = is_numeric($reqEmp) && (int) $reqEmp > 0 ? (int) $reqEmp : null;
+        $reqFilter = (string) request('filter', 'all');
+        $this->selectedFilter = in_array($reqFilter, ['all', 'potential', 'with_letter'], true) ? $reqFilter : 'all';
 
         if ($this->selectedMonth < 1 || $this->selectedMonth > 12) {
             $this->selectedMonth = now('Asia/Jakarta')->month;
@@ -73,6 +77,14 @@ class OvertimeRecapPage extends Page
         $user = Auth::user();
 
         return (bool) ($user && ($user->hasRole('admin') || $user->hasRole('supervisor') || $user->hasRole('atasan')));
+    }
+
+    public function canApproveDirectly(): bool
+    {
+        /** @var User|null $user */
+        $user = Auth::user();
+
+        return (bool) ($user && ($user->hasRole('admin') || $user->hasRole('atasan')));
     }
 
     public function isPeriodLocked(): bool
@@ -98,7 +110,8 @@ class OvertimeRecapPage extends Page
         string $startTime,
         string $endTime,
         string $description,
-        bool $submitImmediately = true
+        bool $submitImmediately = true,
+        bool $approveImmediately = false
     ): array {
         /** @var User|null $user */
         $user = Auth::user();
@@ -150,7 +163,8 @@ class OvertimeRecapPage extends Page
                 $endTime,
                 $description,
                 $submitImmediately,
-                $attachmentPath
+                $attachmentPath,
+                $approveImmediately
             );
         } catch (ValidationException $e) {
             $firstMessage = collect($e->errors())->flatten()->first() ?? 'Data pengajuan SPTPL belum valid.';
@@ -180,7 +194,11 @@ class OvertimeRecapPage extends Page
         $warning = $result['spkl_warning'];
         $viewUrl = OvertimeRequestResource::getUrl('view', ['record' => $created]);
         $empName = $attendance->employee?->full_name ?? 'Pegawai';
-        $actionLabel = $submitImmediately ? 'dibuat & diajukan ke Atasan' : 'disimpan sebagai Draf';
+        $actionLabel = match (true) {
+            $approveImmediately && $this->canApproveDirectly() => 'dibuat & langsung disetujui menjadi SPTPL resmi',
+            $submitImmediately => 'dibuat & diajukan ke Atasan',
+            default => 'disimpan sebagai Draf',
+        };
 
         $notif = Notification::make()
             ->title("SPTPL berhasil {$actionLabel}")
@@ -206,6 +224,96 @@ class OvertimeRecapPage extends Page
             'code' => $created->getDisplayCode(),
             'status_label' => $created->getStatusLabel(),
             'view_url' => $viewUrl,
+        ];
+    }
+
+    /**
+     * Batch Livewire action allowing Admin/Supervisor to convert multiple selected
+     * potential-overtime attendance records into official SPTPLs at once.
+     *
+     * @param  list<int|string>  $attendanceIds
+     * @return array{ok: bool, message: string, created_count: int}
+     */
+    public function createBatchSptplFromAttendances(
+        array $attendanceIds,
+        string $description,
+        bool $submitImmediately = true,
+        bool $approveImmediately = false
+    ): array {
+        /** @var User|null $user */
+        $user = Auth::user();
+        if (! $user || ! $this->canCreateSptpl()) {
+            return [
+                'ok' => false,
+                'message' => 'Anda tidak memiliki kewenangan menerbitkan Surat Tugas Lembur (SPTPL).',
+                'created_count' => 0,
+            ];
+        }
+
+        $attachmentPath = null;
+
+        try {
+            if ($this->sptplAttachment instanceof TemporaryUploadedFile) {
+                $this->validate(
+                    [
+                        'sptplAttachment' => ['file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
+                    ],
+                    [
+                        'sptplAttachment.mimes' => 'Format lampiran surat harus berupa PDF, JPG, atau PNG.',
+                        'sptplAttachment.max' => 'Ukuran file lampiran surat maksimal 5 MB.',
+                    ]
+                );
+
+                $stored = $this->sptplAttachment->store('overtime/attachments', 'public');
+                $attachmentPath = is_string($stored) ? $stored : null;
+            }
+
+            $result = app(OvertimeService::class)->createBatchSptplFromAttendances(
+                $user,
+                array_map('intval', $attendanceIds),
+                $description,
+                $submitImmediately,
+                $attachmentPath,
+                $approveImmediately
+            );
+        } catch (ValidationException $e) {
+            $firstMessage = collect($e->errors())->flatten()->first() ?? 'Data penerbitan SPTPL massal belum valid.';
+
+            return [
+                'ok' => false,
+                'message' => (string) $firstMessage,
+                'created_count' => 0,
+            ];
+        } catch (AuthorizationException $e) {
+            return [
+                'ok' => false,
+                'message' => $e->getMessage(),
+                'created_count' => 0,
+            ];
+        }
+
+        $this->sptplAttachment = null;
+
+        $count = $result['created_count'];
+        $actionLabel = match (true) {
+            $approveImmediately && $this->canApproveDirectly() => 'dibuat & langsung disetujui menjadi SPTPL resmi',
+            $submitImmediately => 'dibuat & diajukan ke Atasan',
+            default => 'disimpan sebagai Draf',
+        };
+        $skippedSuffix = $result['skipped_messages'] !== []
+            ? ' ('.count($result['skipped_messages']).' dilewati).'
+            : '.';
+
+        Notification::make()
+            ->title("{$count} SPTPL berhasil {$actionLabel}")
+            ->body("Penerbitan surat tugas lembur kelipatan 1 jam untuk {$count} data presensi selesai{$skippedSuffix}")
+            ->success()
+            ->send();
+
+        return [
+            'ok' => true,
+            'message' => "{$count} SPTPL berhasil {$actionLabel}{$skippedSuffix}",
+            'created_count' => $count,
         ];
     }
 
@@ -271,11 +379,32 @@ class OvertimeRecapPage extends Page
                         ->send();
                 }),
 
+            Action::make('export_overtime_potential_excel')
+                ->label('Excel Potensi Lembur (.xlsx)')
+                ->icon(Heroicon::OutlinedDocumentArrowDown)
+                ->color('warning')
+                ->url(fn (): string => route('admin.overtime.recap.excel', [
+                    'year' => $this->selectedYear,
+                    'month' => $this->selectedMonth,
+                    'scope' => 'potential',
+                ]))
+                ->openUrlInNewTab(),
+
             Action::make('export_overtime_excel')
-                ->label('Unduh Rekap Excel (.csv)')
+                ->label('Unduh Rekap Excel (.xlsx)')
                 ->icon(Heroicon::OutlinedDocumentArrowDown)
                 ->color('success')
                 ->url(fn (): string => route('admin.overtime.recap.excel', [
+                    'year' => $this->selectedYear,
+                    'month' => $this->selectedMonth,
+                ]))
+                ->openUrlInNewTab(),
+
+            Action::make('export_overtime_sptpl_bundle')
+                ->label('Cetak Bundel SPTPL (PDF)')
+                ->icon(Heroicon::OutlinedDocumentText)
+                ->color('info')
+                ->url(fn (): string => route('admin.overtime.recap.sptpl-bundle', [
                     'year' => $this->selectedYear,
                     'month' => $this->selectedMonth,
                 ]))

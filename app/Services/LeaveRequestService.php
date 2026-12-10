@@ -92,6 +92,13 @@ class LeaveRequestService
             ]);
         }
 
+        // Izin tugas kedinasan (Surat Tugas) wajib melampirkan bukti surat tugas
+        if ($data['leave_type'] === LeaveRequest::TYPE_DUTY_LEAVE && empty($data['attachment_path'])) {
+            throw ValidationException::withMessages([
+                'attachment' => 'Pengajuan tugas kedinasan (Surat Tugas) wajib melampirkan bukti surat tugas.',
+            ]);
+        }
+
         $hasSupervisor = ! empty($employee->supervisor_id);
 
         $leaveRequest = DB::transaction(function () use ($employee, $data, $startDate, $endDate, $workingDays, $hasSupervisor): LeaveRequest {
@@ -231,9 +238,10 @@ class LeaveRequestService
      */
     public function syncAttendanceRecords(LeaveRequest $request): void
     {
+        $isDuty = $request->leave_type === LeaveRequest::TYPE_DUTY_LEAVE;
         $attendanceStatus = match ($request->leave_type) {
             LeaveRequest::TYPE_SICK_LEAVE => Attendance::STATUS_SICK,
-            LeaveRequest::TYPE_DUTY_LEAVE => Attendance::STATUS_PERMIT,
+            LeaveRequest::TYPE_DUTY_LEAVE => Attendance::STATUS_DUTY,
             LeaveRequest::TYPE_EARLY_DEPARTURE => Attendance::STATUS_EARLY_LEAVE,
             default => Attendance::STATUS_LEAVE,
         };
@@ -255,10 +263,15 @@ class LeaveRequestService
                         'position_id' => $request->employee->position_id ?? 1,
                         'status' => $attendanceStatus,
                         'tl_category' => Attendance::TL_NONE,
+                        'psw_category' => Attendance::PSW_NONE,
                         'deduction_percentage' => 0.00,
+                        'psw_deduction_percentage' => 0.00,
                         'late_minutes' => 0,
+                        'early_leave_minutes' => 0,
                         'required_compensation_minutes' => 0,
                         'is_compensated' => true,
+                        'duty_letter_path' => $isDuty ? $request->attachment_path : null,
+                        'duty_letter_uploaded_by' => $isDuty ? $request->employee?->user_id : null,
                         'notes' => "Disetujui: {$request->getTypeLabel()} (#{$request->id}) - {$request->reason}",
                     ]
                 );
@@ -414,6 +427,7 @@ class LeaveRequestService
 
                 /** @var Attendance|null $att */
                 $att = $empAttendances[$dateStr] ?? null;
+                $isDutyAttendance = $att !== null && $att->status === Attendance::STATUS_DUTY;
                 $hasActualAttendance = $att !== null && (
                     $att->check_in_at !== null
                     || in_array($att->status, [
@@ -432,7 +446,37 @@ class LeaveRequestService
                     })
                     : null;
 
-                if ($activeLeave && ! $hasActualAttendance) {
+                if ($isDutyAttendance) {
+                    $cellStatus = 'DUTY';
+                    $cellLabel = 'ST';
+                    $cellColor = 'indigo';
+                    $attendanceDetail = [
+                        'employee_name' => $emp->full_name,
+                        'employee_code' => $emp->employee_code,
+                        'position' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
+                        'formatted_date' => Carbon::parse($dateStr, 'Asia/Jakarta')->locale('id')->translatedFormat('l, d F Y'),
+                        'status_label' => 'Surat Tugas (ST)',
+                        'attendance_state' => 'duty',
+                        'is_duty_assignment' => true,
+                        'duty_letter_number' => $att->duty_letter_number,
+                        'duty_letter_url' => $resolvePhotoUrl($att->duty_letter_path),
+                        'check_in_short' => 'ST',
+                        'check_out_short' => 'ST',
+                        'check_in_full' => 'Surat Tugas',
+                        'check_out_full' => 'Dianggap Hadir (0% Potongan)',
+                        'check_in_photo_url' => null,
+                        'check_out_photo_url' => null,
+                        'late_minutes' => 0,
+                        'early_leave_minutes' => 0,
+                        'tl_category' => Attendance::TL_NONE,
+                        'check_in_distance' => null,
+                        'check_out_distance' => null,
+                        'notes' => $att->notes,
+                        'holiday_name' => $d['holidayName'],
+                        'is_national_holiday' => $d['isNationalHoliday'],
+                        'is_collective_leave' => $d['isCollectiveLeave'],
+                    ];
+                } elseif ($activeLeave && ! $hasActualAttendance) {
                     if ($activeLeave->status === LeaveRequest::STATUS_APPROVED) {
                         $cellStatus = 'LEAVE_APPROVED';
                         $cellLabel = match ($activeLeave->leave_type) {

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Mobile;
 use App\Http\Controllers\Controller;
 use App\Models\OvertimeRequest;
 use App\Models\User;
+use App\Services\FileUploadSanitizerService;
 use App\Services\OvertimePdfImportService;
 use App\Services\OvertimeService;
 use Illuminate\Contracts\View\View;
@@ -119,24 +120,37 @@ class OvertimeController extends Controller
             'start_time' => ['required', 'string', 'max:5'],
             'end_time' => ['required', 'string', 'max:5'],
             'description' => ['required', 'string', 'min:5', 'max:500'],
-            'attachment_pdf' => ['nullable', 'file', 'mimes:pdf', 'max:5120'],
+            'attachment_pdf' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
         ], [
             'start_date.required' => 'Tanggal lembur wajib diisi.',
             'start_time.required' => 'Jam mulai lembur wajib diisi.',
             'end_time.required' => 'Jam selesai lembur wajib diisi.',
             'description.required' => 'Uraian kegiatan lembur wajib diisi.',
             'description.min' => 'Uraian kegiatan minimal 5 karakter.',
-            'attachment_pdf.mimes' => 'Lampiran harus berupa berkas PDF.',
+            'attachment_pdf.mimes' => 'Lampiran harus berupa berkas PDF atau foto JPG/PNG.',
         ]);
 
         $attachmentPath = null;
         $importedSummary = null;
         if ($request->hasFile('attachment_pdf')) {
-            $binary = $request->file('attachment_pdf')->get();
-            $importedSummary = $this->pdfImportService->parsePdfBinary($binary);
-            $safeCode = Str::slug($employee->employee_code ?: (string) $employee->id, '_');
-            $attachmentPath = sprintf('overtime/mobile/%s_%s_%s.pdf', $safeCode, now()->format('Ymd_His'), Str::random(6));
-            Storage::disk('public')->put($attachmentPath, $binary);
+            $uploadedFile = $request->file('attachment_pdf');
+            $extension = strtolower((string) $uploadedFile->getClientOriginalExtension());
+
+            if ($extension === 'pdf' || $uploadedFile->getMimeType() === 'application/pdf') {
+                $binary = $uploadedFile->get();
+                $importedSummary = $this->pdfImportService->parsePdfBinary($binary);
+                $safeCode = Str::slug($employee->employee_code ?: (string) $employee->id, '_');
+                $attachmentPath = sprintf('overtime/mobile/%s_%s_%s.pdf', $safeCode, now()->format('Ymd_His'), Str::random(6));
+                Storage::disk('public')->put($attachmentPath, $binary);
+            } else {
+                $attachmentPath = app(FileUploadSanitizerService::class)->sanitizeAndStore(
+                    $uploadedFile,
+                    'overtime/mobile',
+                    'public',
+                    'lembur'
+                );
+                $importedSummary = ['source' => 'mobile_photo_evidence'];
+            }
         }
 
         try {

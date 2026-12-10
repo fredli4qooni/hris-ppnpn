@@ -23,6 +23,10 @@ use Illuminate\Validation\ValidationException;
 
 class OvertimeService
 {
+    public const MAX_WORKDAY_POTENTIAL_HOURS = 2;
+
+    public const MAX_HOLIDAY_POTENTIAL_HOURS = 4;
+
     public function __construct(
         protected AttendanceCalculationService $attendanceCalculationService,
         protected InAppNotificationService $notificationService,
@@ -61,9 +65,18 @@ class OvertimeService
 
         $durationMinutes = $endMinutes - $startMinutes;
 
+        if ($durationMinutes < 60) {
+            throw ValidationException::withMessages([
+                'end_time' => 'Durasi lembur minimal 1 jam penuh (kelipatan 1 jam).',
+            ]);
+        }
+
+        // Lembur dihitung kelipatan 1 jam penuh (kelebihan menit tidak dihitung)
+        $wholeHours = intdiv($durationMinutes, 60);
+
         return [
-            'duration_minutes' => $durationMinutes,
-            'duration_hours' => round($durationMinutes / 60, 2),
+            'duration_minutes' => $wholeHours * 60,
+            'duration_hours' => (float) $wholeHours,
         ];
     }
 
@@ -181,7 +194,8 @@ class OvertimeService
         string $endTime,
         string $description,
         bool $submitImmediately = true,
-        ?string $attachmentPdfPath = null
+        ?string $attachmentPdfPath = null,
+        bool $approveImmediately = false
     ): array {
         if (! $proposer->hasRole('admin') && ! $proposer->hasRole('supervisor') && ! $proposer->hasRole('atasan')) {
             throw new AuthorizationException('Hanya Supervisor, Admin, atau Atasan yang berwenang menerbitkan SPTPL dari bukti presensi.');
@@ -303,6 +317,16 @@ class OvertimeService
             return $created->load('items.employee');
         });
 
+        if ($approveImmediately && ($proposer->hasRole('admin') || $proposer->hasRole('atasan'))) {
+            $submitted = $this->submit($request, $proposer);
+
+            return $this->approve(
+                $submitted['request'],
+                $proposer,
+                'Diterbitkan & disetujui langsung oleh Admin dari daftar potensi lembur.'
+            );
+        }
+
         if ($submitImmediately) {
             return $this->submit($request, $proposer);
         }
@@ -310,6 +334,156 @@ class OvertimeService
         return [
             'request' => $request,
             'spkl_warning' => $this->checkSpklReminder($request),
+        ];
+    }
+
+    /**
+     * Create multiple official SPTPLs (one per selected verified Attendance record) using
+     * whole-hour (kelipatan 1 jam) overtime detection rules.
+     *
+     * @param  list<int>  $attendanceIds
+     * @return array{
+     *     created_count: int,
+     *     requests: list<OvertimeRequest>,
+     *     skipped_messages: list<string>
+     * }
+     *
+     * @throws AuthorizationException|ValidationException
+     */
+    public function createBatchSptplFromAttendances(
+        User $proposer,
+        array $attendanceIds,
+        string $description,
+        bool $submitImmediately = true,
+        ?string $attachmentPdfPath = null,
+        bool $approveImmediately = false
+    ): array {
+        if (! $proposer->hasRole('admin') && ! $proposer->hasRole('supervisor') && ! $proposer->hasRole('atasan')) {
+            throw new AuthorizationException('Hanya Supervisor, Admin, atau Atasan yang berwenang menerbitkan SPTPL dari bukti presensi.');
+        }
+
+        $cleanIds = array_values(array_unique(array_filter(array_map('intval', $attendanceIds), fn (int $id): bool => $id > 0)));
+        if ($cleanIds === []) {
+            throw ValidationException::withMessages([
+                'attendance_ids' => 'Pilih minimal satu pegawai berpotensi lembur.',
+            ]);
+        }
+
+        $cleanDesc = trim($description);
+        if (mb_strlen($cleanDesc) < 5) {
+            throw ValidationException::withMessages([
+                'description' => 'Uraian kegiatan lembur minimal 5 karakter.',
+            ]);
+        }
+
+        $attendances = Attendance::with(['employee', 'position'])
+            ->whereIn('id', $cleanIds)
+            ->orderBy('date', 'asc')
+            ->orderBy('employee_id', 'asc')
+            ->get();
+
+        if ($attendances->isEmpty()) {
+            throw ValidationException::withMessages([
+                'attendance_ids' => 'Data presensi yang dipilih tidak ditemukan.',
+            ]);
+        }
+
+        $createdRequests = [];
+        $skippedMessages = [];
+
+        foreach ($attendances as $att) {
+            $window = $this->resolveWholeHourOvertimeWindowForAttendance($att);
+            if ($window === null) {
+                $empName = $att->employee?->full_name ?? 'Pegawai';
+                $skippedMessages[] = "{$empName}: durasi lembur belum memenuhi kelipatan 1 jam penuh.";
+
+                continue;
+            }
+
+            try {
+                $res = $this->createSptplFromAttendance(
+                    $proposer,
+                    $att,
+                    $window['start_time'],
+                    $window['end_time'],
+                    $cleanDesc,
+                    $submitImmediately,
+                    $attachmentPdfPath,
+                    $approveImmediately
+                );
+                $createdRequests[] = $res['request'];
+            } catch (ValidationException $e) {
+                $firstMsg = collect($e->errors())->flatten()->first() ?? 'Tidak memenuhi syarat pengajuan SPTPL.';
+                $empName = $att->employee?->full_name ?? 'Pegawai';
+                $skippedMessages[] = "{$empName}: {$firstMsg}";
+            }
+        }
+
+        if ($createdRequests === []) {
+            throw ValidationException::withMessages([
+                'attendance_ids' => $skippedMessages[0] ?? 'Tidak ada SPTPL yang dapat dibuat dari pilihan tersebut.',
+            ]);
+        }
+
+        return [
+            'created_count' => count($createdRequests),
+            'requests' => $createdRequests,
+            'skipped_messages' => $skippedMessages,
+        ];
+    }
+
+    /**
+     * Resolve whole-hour start/end window from a verified Attendance record.
+     *
+     * @return array{start_time: string, end_time: string, whole_hours: int}|null
+     */
+    private function resolveWholeHourOvertimeWindowForAttendance(Attendance $attendance): ?array
+    {
+        if (! $attendance->date || ! $attendance->check_in_at || ! $attendance->check_out_at) {
+            return null;
+        }
+
+        $attDate = Carbon::parse($attendance->date, 'Asia/Jakarta')->startOfDay();
+        $checkInWib = $attendance->check_in_at->timezone('Asia/Jakarta');
+        $checkOutWib = $attendance->check_out_at->timezone('Asia/Jakarta');
+        $isHoliday = Holiday::isNonWorkingDay($attDate);
+
+        if ($isHoliday) {
+            $workedMinutes = (int) $checkInWib->diffInMinutes($checkOutWib, false);
+            $wholeHours = min(self::MAX_HOLIDAY_POTENTIAL_HOURS, intdiv(max(0, $workedMinutes), 60));
+            if ($wholeHours < 1) {
+                return null;
+            }
+            $startTime = $checkInWib->format('H:i');
+        } else {
+            if (! $attendance->position) {
+                return null;
+            }
+            $scheduleEnd = $this->attendanceCalculationService->getScheduledEndTime($attendance);
+            $excessMinutes = (int) $scheduleEnd->diffInMinutes($checkOutWib, false);
+            $wholeHours = min(self::MAX_WORKDAY_POTENTIAL_HOURS, intdiv(max(0, $excessMinutes), 60));
+            if ($wholeHours < 1) {
+                return null;
+            }
+            $startTime = $scheduleEnd->format('H:i');
+        }
+
+        $startCarbon = Carbon::parse($attDate->toDateString().' '.$startTime.':00', 'Asia/Jakarta');
+        $endCarbon = $startCarbon->copy()->addHours($wholeHours);
+
+        if (! $endCarbon->isSameDay($startCarbon)) {
+            $maxHours = intdiv((int) $startCarbon->diffInMinutes($attDate->copy()->endOfDay(), false), 60);
+            if ($maxHours < 1) {
+                return null;
+            }
+            $wholeHours = min($wholeHours, $maxHours);
+            $endCarbon = $startCarbon->copy()->addHours($wholeHours);
+        }
+
+        return [
+            'start_time' => $startTime,
+            'end_time' => $endCarbon->format('H:i'),
+            'whole_hours' => $wholeHours,
         ];
     }
 
@@ -888,10 +1062,13 @@ class OvertimeService
         };
 
         $items = [];
+        $attendanceRecapRows = [];
+        $potentialOvertimeRows = [];
         $totalEmployeesWithOvertime = 0;
         $totalEmployeesWithLetter = 0;
         $grandHoursWithLetter = 0.0;
         $grandHoursWithoutLetter = 0.0;
+        $grandMealEligibleDays = 0;
 
         foreach ($employees as $emp) {
             $empPhotoUrl = $resolvePhotoUrl($emp->photo_path);
@@ -901,6 +1078,8 @@ class OvertimeService
                     'hours_with_letter' => 0.0,
                     'hours_without_letter' => 0.0,
                     'total_hours' => 0.0,
+                    'potential_overtime_hours' => 0,
+                    'is_potential_overtime' => false,
                     'status' => 'NONE',
                     'is_admin_performance_letter' => false,
                     'letters' => [],
@@ -919,9 +1098,12 @@ class OvertimeService
                     'attendance_check_out_photo' => null,
                     'attendance_check_in_distance' => null,
                     'attendance_check_out_distance' => null,
+                    'attendance_schedule_end' => null,
                     'attendance_notes' => null,
                     'suggested_overtime_start' => null,
                     'suggested_overtime_end' => null,
+                    'user_report_description' => null,
+                    'user_report_proof_url' => null,
                 ];
             }
 
@@ -942,13 +1124,18 @@ class OvertimeService
                     $reqEnd = $endOfMonth->copy();
                 }
 
-                $hours = (float) $empItem->duration_hours;
+                // Kelipatan 1 jam penuh (tidak menghitung sisa menit)
+                $wholeItemHours = max(0, (int) floor((float) $empItem->duration_hours));
+                if ($wholeItemHours === 0 && (int) $empItem->duration_minutes >= 60) {
+                    $wholeItemHours = intdiv((int) $empItem->duration_minutes, 60);
+                }
+                $hours = (float) $wholeItemHours;
 
                 while ($cursor->lte($reqEnd)) {
                     $dayNum = (int) $cursor->day;
                     if ($req->status === OvertimeRequest::STATUS_APPROVED) {
                         if ($req->request_type === OvertimeRequest::TYPE_WITH_LETTER) {
-                            $days[$dayNum]['hours_with_letter'] = round($days[$dayNum]['hours_with_letter'] + $hours, 2);
+                            $days[$dayNum]['hours_with_letter'] = (float) ((int) $days[$dayNum]['hours_with_letter'] + (int) $hours);
                             $days[$dayNum]['approved_sptpl_id'] = $req->id;
                             $summary = is_array($req->imported_pdf_summary) ? $req->imported_pdf_summary : [];
                             if (($summary['source'] ?? null) === 'attendance_conversion') {
@@ -958,10 +1145,20 @@ class OvertimeService
                                 $days[$dayNum]['letters'][] = $req->letter_number;
                             }
                         } else {
-                            $days[$dayNum]['hours_without_letter'] = round($days[$dayNum]['hours_without_letter'] + $hours, 2);
+                            $days[$dayNum]['hours_without_letter'] = (float) ((int) $days[$dayNum]['hours_without_letter'] + (int) $hours);
+                            $days[$dayNum]['user_report_description'] = $empItem->description;
+                            if ($req->attachment_pdf_path) {
+                                $days[$dayNum]['user_report_proof_url'] = $resolvePhotoUrl($req->attachment_pdf_path);
+                            }
                         }
                         $days[$dayNum]['descriptions'][] = "{$empItem->start_time}-{$empItem->end_time}: {$empItem->description}";
                     } elseif ($days[$dayNum]['pending_request'] === null) {
+                        if ($req->request_type === OvertimeRequest::TYPE_WITHOUT_LETTER) {
+                            $days[$dayNum]['user_report_description'] = $empItem->description;
+                            if ($req->attachment_pdf_path) {
+                                $days[$dayNum]['user_report_proof_url'] = $resolvePhotoUrl($req->attachment_pdf_path);
+                            }
+                        }
                         $days[$dayNum]['pending_request'] = [
                             'id' => $req->id,
                             'code' => $req->getDisplayCode(),
@@ -974,7 +1171,7 @@ class OvertimeService
                 }
             }
 
-            // 2. Attach daily attendance IN/OUT + photos and compare check-out against Position schedule (Jenis B)
+            // 2. Attach daily attendance IN/OUT + photos and compare check-out against schedule (kelipatan 1 jam)
             /** @var Collection<int, Attendance> $empAttendances */
             $empAttendances = $attendancesByEmployee->get($emp->id, collect());
             foreach ($empAttendances as $att) {
@@ -1013,6 +1210,12 @@ class OvertimeService
                         : null;
                 }
 
+                $isDayHoliday = isset($holidaysMap[$dayNum]);
+                $scheduleEndLabel = $att->position && $att->position->default_end_time
+                    ? substr((string) $att->position->default_end_time, 0, 5)
+                    : '17:00';
+                $potentialWholeHours = 0;
+
                 if ($att->check_out_at) {
                     $checkOutWib = $att->check_out_at->timezone('Asia/Jakarta');
                     $days[$dayNum]['attendance_check_out'] = $checkOutWib->format('H:i');
@@ -1021,31 +1224,52 @@ class OvertimeService
                         ? round((float) $att->check_out_distance_meters, 1)
                         : null;
 
-                    if ($att->check_in_at && $att->position) {
-                        $scheduleEnd = $this->attendanceCalculationService->getScheduledEndTime($att);
-                        if ($checkOutWib->greaterThan($scheduleEnd)) {
-                            $excessMinutes = (int) $scheduleEnd->diffInMinutes($checkOutWib, false);
-                            // Count auto-overtime when >= 30 minutes beyond normal position schedule and no manual WITHOUT_LETTER already logged
-                            if ($excessMinutes >= 30 && $days[$dayNum]['hours_with_letter'] <= 0 && $days[$dayNum]['hours_without_letter'] <= 0) {
-                                $days[$dayNum]['hours_without_letter'] = round($excessMinutes / 60, 2);
-                                $days[$dayNum]['descriptions'][] = "Absen pulang {$checkOutWib->format('H:i')} melebihi jadwal {$scheduleEnd->format('H:i')} WIB";
+                    if ($att->check_in_at) {
+                        if ($isDayHoliday) {
+                            $workedMinutes = (int) $checkInWib->diffInMinutes($checkOutWib, false);
+                            $potentialWholeHours = min(self::MAX_HOLIDAY_POTENTIAL_HOURS, intdiv(max(0, $workedMinutes), 60));
+                        } elseif ($att->position) {
+                            $scheduleEnd = $this->attendanceCalculationService->getScheduledEndTime($att);
+                            $scheduleEndLabel = $scheduleEnd->format('H:i');
+                            if ($checkOutWib->greaterThan($scheduleEnd)) {
+                                $excessMinutes = (int) $scheduleEnd->diffInMinutes($checkOutWib, false);
+                                $potentialWholeHours = min(self::MAX_WORKDAY_POTENTIAL_HOURS, intdiv(max(0, $excessMinutes), 60));
+                            }
+                        }
+
+                        if ($potentialWholeHours >= 1) {
+                            $days[$dayNum]['potential_overtime_hours'] = $potentialWholeHours;
+                            $days[$dayNum]['is_potential_overtime'] = true;
+
+                            if ($days[$dayNum]['hours_with_letter'] <= 0 && $days[$dayNum]['hours_without_letter'] <= 0) {
+                                $days[$dayNum]['hours_without_letter'] = (float) $potentialWholeHours;
+                                $days[$dayNum]['descriptions'][] = $isDayHoliday
+                                    ? "Hadir di hari libur {$checkInWib->format('H:i')}-{$checkOutWib->format('H:i')} WIB ({$potentialWholeHours} Jam)"
+                                    : "Absen pulang {$checkOutWib->format('H:i')} melebihi jadwal {$scheduleEndLabel} WIB ({$potentialWholeHours} Jam)";
                             }
                         }
                     }
                 }
 
-                // Suggest smart default overtime time window for Supervisor conversion from attendance
-                $isDayHoliday = isset($holidaysMap[$dayNum]);
+                $days[$dayNum]['attendance_schedule_end'] = $isDayHoliday ? 'Libur' : $scheduleEndLabel;
+
+                // Suggest whole-hour overtime window for Supervisor/Admin SPTPL creation
                 $defaultStart = $isDayHoliday
                     ? ($checkInWib ? $checkInWib->format('H:i') : '08:00')
-                    : ($att->position && $att->position->default_end_time
-                        ? substr((string) $att->position->default_end_time, 0, 5)
-                        : '17:00');
-                $defaultEnd = $checkOutWib ? $checkOutWib->format('H:i') : '19:00';
-                if ($defaultEnd <= $defaultStart) {
-                    $fallbackEnd = Carbon::createFromFormat('H:i', $defaultStart, 'Asia/Jakarta')->addHour();
-                    $defaultEnd = $fallbackEnd->format('H:i') > $defaultStart ? $fallbackEnd->format('H:i') : '23:59';
+                    : $scheduleEndLabel;
+                $suggestedHours = max(1, $potentialWholeHours);
+                $attDateString = $att->date->toDateString();
+                $startCarbon = Carbon::parse("{$attDateString} {$defaultStart}:00", 'Asia/Jakarta');
+                $endCarbon = $startCarbon->copy()->addHours($suggestedHours);
+                if (! $endCarbon->isSameDay($startCarbon)) {
+                    $maxSameDayHours = max(1, intdiv((int) $startCarbon->diffInMinutes($startCarbon->copy()->endOfDay(), false), 60));
+                    $endCarbon = $startCarbon->copy()->addHours(min($suggestedHours, $maxSameDayHours));
                 }
+                $defaultEnd = $endCarbon->format('H:i');
+                if ($defaultEnd <= $defaultStart) {
+                    $defaultEnd = '23:59';
+                }
+
                 $days[$dayNum]['suggested_overtime_start'] = $defaultStart;
                 $days[$dayNum]['suggested_overtime_end'] = $defaultEnd;
             }
@@ -1056,6 +1280,7 @@ class OvertimeService
             $workdayHours = 0.0;
             $holidayHours = 0.0;
             $overtimeDaysCount = 0;
+            $mealEligibleDays = 0;
             $letterSet = [];
 
             foreach ($days as $dayNum => &$cell) {
@@ -1074,6 +1299,9 @@ class OvertimeService
 
                 if ($cell['total_hours'] > 0) {
                     $overtimeDaysCount++;
+                    if ((int) $cell['total_hours'] >= 2) {
+                        $mealEligibleDays++;
+                    }
                     if (isset($holidaysMap[$dayNum])) {
                         $holidayHours = round($holidayHours + $cell['total_hours'], 2);
                     } else {
@@ -1102,6 +1330,7 @@ class OvertimeService
 
             $grandHoursWithLetter = round($grandHoursWithLetter + $empWithLetter, 2);
             $grandHoursWithoutLetter = round($grandHoursWithoutLetter + $empWithoutLetter, 2);
+            $grandMealEligibleDays += $mealEligibleDays;
 
             $statusLabel = match (true) {
                 $hasLetter && $empWithoutLetter > 0 => 'Ada Surat & Tanpa Surat',
@@ -1122,6 +1351,7 @@ class OvertimeService
                 'workday_hours' => $workdayHours,
                 'holiday_hours' => $holidayHours,
                 'overtime_days_count' => $overtimeDaysCount,
+                'meal_eligible_days' => $mealEligibleDays,
                 'has_overtime_letter' => $hasLetter,
                 'letter_numbers' => $letterNumbers,
                 'overtime_status_label' => $statusLabel,
@@ -1160,6 +1390,60 @@ class OvertimeService
                 if ($cell['has_attendance']) {
                     $calendarDays[$dayNum]['attendance_entries'][] = $entryPayload;
                     $calendarDays[$dayNum]['attendance_employee_count']++;
+
+                    $dayMeta = $calendarDays[$dayNum];
+                    $isSelectablePotential = $cell['attendance_id'] !== null
+                        && ($cell['is_potential_overtime'] || $cell['hours_without_letter'] > 0)
+                        && $cell['hours_with_letter'] <= 0
+                        && $cell['pending_request'] === null;
+
+                    $recapRow = [
+                        'attendance_id' => $cell['attendance_id'],
+                        'employee_id' => $emp->id,
+                        'employee_code' => $emp->employee_code,
+                        'name' => $emp->full_name,
+                        'position_name' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
+                        'photo_url' => $empPhotoUrl,
+                        'day' => $dayNum,
+                        'date' => $dayMeta['date'],
+                        'date_label' => sprintf('%s, %02d %s %d', $dayMeta['day_name'], $dayNum, $monthName, $year),
+                        'day_label' => $dayMeta['day_label'],
+                        'is_holiday' => $dayMeta['is_holiday'],
+                        'is_national_holiday' => $dayMeta['is_national_holiday'],
+                        'is_collective_leave' => $dayMeta['is_collective_leave'],
+                        'check_in' => $cell['attendance_check_in'],
+                        'check_out' => $cell['attendance_check_out'],
+                        'check_in_photo' => $cell['attendance_check_in_photo'],
+                        'check_out_photo' => $cell['attendance_check_out_photo'],
+                        'check_in_distance' => $cell['attendance_check_in_distance'],
+                        'check_out_distance' => $cell['attendance_check_out_distance'],
+                        'schedule_end' => $cell['attendance_schedule_end'],
+                        'potential_overtime_hours' => (int) ($cell['potential_overtime_hours'] ?: floor((float) $cell['hours_without_letter'])),
+                        'hours_with_letter' => (int) $cell['hours_with_letter'],
+                        'hours_without_letter' => (int) $cell['hours_without_letter'],
+                        'total_hours' => (int) $cell['total_hours'],
+                        'status' => $cell['status'],
+                        'is_potential_overtime' => (bool) ($cell['is_potential_overtime'] || $cell['hours_without_letter'] > 0),
+                        'can_select_for_sptpl' => $isSelectablePotential,
+                        'pending_request' => $cell['pending_request'],
+                        'approved_sptpl_id' => $cell['approved_sptpl_id'],
+                        'letters' => $cell['letters'],
+                        'descriptions' => $cell['descriptions'],
+                        'suggested_overtime_start' => $cell['suggested_overtime_start'],
+                        'suggested_overtime_end' => $cell['suggested_overtime_end'],
+                        'attendance_status' => $cell['attendance_status'],
+                        'late_minutes' => $cell['attendance_late_minutes'],
+                        'is_fallback' => $cell['attendance_is_fallback'],
+                        'attendance_notes' => $cell['attendance_notes'],
+                        'user_report_description' => $cell['user_report_description'],
+                        'user_report_proof_url' => $cell['user_report_proof_url'],
+                    ];
+
+                    $attendanceRecapRows[] = $recapRow;
+
+                    if ($recapRow['is_potential_overtime']) {
+                        $potentialOvertimeRows[] = $recapRow;
+                    }
                 }
 
                 if ($cell['total_hours'] > 0) {
@@ -1171,6 +1455,22 @@ class OvertimeService
                 }
             }
         }
+
+        usort($attendanceRecapRows, function (array $a, array $b): int {
+            $dateCmp = strcmp($b['date'], $a['date']);
+
+            return $dateCmp !== 0 ? $dateCmp : strcmp($a['name'], $b['name']);
+        });
+        usort($potentialOvertimeRows, function (array $a, array $b): int {
+            $dateCmp = strcmp($b['date'], $a['date']);
+
+            return $dateCmp !== 0 ? $dateCmp : strcmp($a['name'], $b['name']);
+        });
+
+        $selectablePotentialCount = count(array_filter(
+            $potentialOvertimeRows,
+            fn (array $row): bool => $row['can_select_for_sptpl']
+        ));
 
         $masterOrder = $includeMasterAndHolidays
             ? OvertimeMasterOrder::query()
@@ -1191,12 +1491,17 @@ class OvertimeService
             'calendar_summary' => $calendar['summary'],
             'master_order' => $masterOrder,
             'items' => $items,
+            'attendance_recap_rows' => $attendanceRecapRows,
+            'potential_overtime_rows' => $potentialOvertimeRows,
             'totals' => [
                 'total_employees_with_overtime' => $totalEmployeesWithOvertime,
                 'total_employees_with_letter' => $totalEmployeesWithLetter,
                 'total_hours_with_letter' => $grandHoursWithLetter,
                 'total_hours_without_letter' => $grandHoursWithoutLetter,
                 'total_hours' => round($grandHoursWithLetter + $grandHoursWithoutLetter, 2),
+                'total_meal_eligible_days' => $grandMealEligibleDays,
+                'potential_overtime_count' => $selectablePotentialCount,
+                'attendance_recap_count' => count($attendanceRecapRows),
             ],
         ];
     }

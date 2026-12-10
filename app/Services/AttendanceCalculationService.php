@@ -160,6 +160,40 @@ class AttendanceCalculationService
     }
 
     /**
+     * Classify Pulang Sebelum Waktu (PSW) tier and percentage from early-leave minutes.
+     *
+     * @return array{psw_category: string, psw_deduction_percentage: float}
+     */
+    public function classifyPswFromMinutes(int $earlyLeaveMinutes): array
+    {
+        if ($earlyLeaveMinutes <= 0) {
+            return [
+                'psw_category' => Attendance::PSW_NONE,
+                'psw_deduction_percentage' => 0.00,
+            ];
+        }
+
+        if ($earlyLeaveMinutes < 30) {
+            return [
+                'psw_category' => Attendance::PSW_1,
+                'psw_deduction_percentage' => self::DEDUCTION_TL_1,
+            ];
+        }
+
+        if ($earlyLeaveMinutes < 60) {
+            return [
+                'psw_category' => Attendance::PSW_2,
+                'psw_deduction_percentage' => self::DEDUCTION_TL_2,
+            ];
+        }
+
+        return [
+            'psw_category' => Attendance::PSW_3,
+            'psw_deduction_percentage' => self::DEDUCTION_TL_3,
+        ];
+    }
+
+    /**
      * Calculate check-out rules, tolerance replacement verification, and early leave (PSW) detection (FR-207, FR-208 / US-305).
      *
      * @return array{
@@ -170,6 +204,8 @@ class AttendanceCalculationService
      *     is_early_leave: bool,
      *     is_compensated: bool,
      *     check_out_status: 'ON_TIME'|'LUNAS_PENGGANTIAN'|'TIDAK_MENGGANTI_JAM'|'PSW',
+     *     psw_category: string,
+     *     psw_deduction_percentage: float,
      *     status_label: string,
      *     notes: string
      * }
@@ -188,11 +224,16 @@ class AttendanceCalculationService
             $isEarlyLeave = true;
             $isCompensated = false;
             $checkOutStatus = Attendance::CHECK_OUT_PSW;
+            $pswMeta = $this->classifyPswFromMinutes(max(1, $earlyLeaveMinutes));
+            $pswCategory = $pswMeta['psw_category'];
+            $pswDeductionPercentage = $pswMeta['psw_deduction_percentage'];
             $statusLabel = "Pulang Sebelum Waktunya (PSW) - {$earlyLeaveMinutes} Menit";
             $notes = "Pulang lebih awal {$earlyLeaveMinutes} menit sebelum jam dinas resmi berakhir ({$scheduleEnd->format('H:i')} WIB).";
         } else {
             $earlyLeaveMinutes = 0;
             $isEarlyLeave = false;
+            $pswCategory = Attendance::PSW_NONE;
+            $pswDeductionPercentage = 0.00;
 
             if ($attendance->isTolerance() || $requiredMinutes > 0) {
                 if ($checkOut->greaterThanOrEqualTo($targetEnd)) {
@@ -223,6 +264,8 @@ class AttendanceCalculationService
             'is_early_leave' => $isEarlyLeave,
             'is_compensated' => $isCompensated,
             'check_out_status' => $checkOutStatus,
+            'psw_category' => $pswCategory,
+            'psw_deduction_percentage' => $pswDeductionPercentage,
             'status_label' => $statusLabel,
             'notes' => $notes,
         ];

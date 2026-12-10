@@ -19,6 +19,7 @@ use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Validation\ValidationException;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 class MonthlyClosingAndExportTest extends TestCase
@@ -304,7 +305,7 @@ class MonthlyClosingAndExportTest extends TestCase
         );
     }
 
-    public function test_export_excel_csv_generates_valid_csv_stream_with_utf8_bom(): void
+    public function test_export_excel_generates_multi_sheet_xlsx_matching_official_template(): void
     {
         $year = 2026;
         $month = 11;
@@ -317,24 +318,45 @@ class MonthlyClosingAndExportTest extends TestCase
         ]));
 
         $response->assertOk();
-        $response->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
-        $this->assertStringContainsString("Rekap_Honorarium_PPNPN_{$year}_{$month}.csv", (string) $response->headers->get('Content-Disposition'));
+        $response->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        $this->assertStringContainsString("Rekap_Absensi_PPNPN_{$year}_{$month}.xlsx", (string) $response->headers->get('Content-Disposition'));
 
-        // Validate stream contents
         ob_start();
         $response->sendContent();
-        $content = ob_get_clean();
+        $binary = ob_get_clean();
 
-        // Check UTF-8 BOM
-        $this->assertStringStartsWith("\xEF\xBB\xBF", $content);
+        $tmpPath = tempnam(sys_get_temp_dir(), 'hris_xlsx_').'.xlsx';
+        file_put_contents($tmpPath, $binary);
 
-        // Check official headings
-        $this->assertStringContainsString('KEMENTERIAN KEUANGAN REPUBLIK INDONESIA', $content);
-        $this->assertStringContainsString('KANTOR WILAYAH PROVINSI LAMPUNG', $content);
-        $this->assertStringContainsString('SPK-20/WPB.08/PPK/2025', $content);
-        $this->assertStringContainsString('TOTAL KESELURUHAN', $content);
-        $this->assertStringContainsString('Ahmad Subari', $content);
-        $this->assertStringContainsString('PPNPN-2025-001', $content);
+        try {
+            $spreadsheet = IOFactory::load($tmpPath);
+
+            $this->assertSame(['Potongan - Keu', 'Rekap absen', 'datang pulang'], $spreadsheet->getSheetNames());
+
+            $summarySheet = $spreadsheet->getSheetByName('Potongan - Keu');
+            $this->assertNotNull($summarySheet);
+            $this->assertSame('REKAPITULASI KEHADIRAN', $summarySheet->getCell('A1')->getValue());
+            $this->assertSame('PERIODE 22 OKT - 21 NOV 2026', $summarySheet->getCell('A2')->getValue());
+
+            $allText = json_encode($summarySheet->toArray(), JSON_UNESCAPED_UNICODE);
+            $this->assertStringContainsString('A. PRAMUBAKTI', $allText);
+            $this->assertStringContainsString('B. SATPAM', $allText);
+            $this->assertStringContainsString('C. SUPIR', $allText);
+            $this->assertStringContainsString('D. TEKNISI KOMPUTER, JARINGAN DAN LISTRIK', $allText);
+            $this->assertStringContainsString('E. SEKRETARIS', $allText);
+            $this->assertStringContainsString('AHMAD SUBARI', $allText);
+            $this->assertStringContainsString('Dedi Supriadi', $allText);
+            $this->assertStringContainsString('NIP 198310262006021004', $allText);
+            $this->assertStringNotContainsString('Gaji Pokok', $allText);
+            $this->assertStringNotContainsString('Honor Bersih', $allText);
+
+            $recapSheet = $spreadsheet->getSheetByName('Rekap absen');
+            $this->assertNotNull($recapSheet);
+            $this->assertSame('JADWAL JAGA 22 OKT - 21 NOV 2026', $recapSheet->getCell('A1')->getValue());
+            $this->assertSame(31, (int) $recapSheet->getCell('AJ3')->getCalculatedValue());
+        } finally {
+            @unlink($tmpPath);
+        }
     }
 
     public function test_export_pdf_renders_official_kemenkeu_view_with_ppk_signature(): void
@@ -344,9 +366,9 @@ class MonthlyClosingAndExportTest extends TestCase
 
         $settings = OvertimeSetting::current();
         $settings->update([
-            'ppk_name' => 'Pak Dedi',
-            'ppk_title' => 'Pejabat Pembuat Komitmen (PPK)',
-            'ppk_nip' => '196908021989121002',
+            'ppk_name' => 'Dedi Supriadi',
+            'ppk_title' => 'Kepala Subbag TU dan RT',
+            'ppk_nip' => '198310262006021004',
             'spk_number' => 'SPK-20/WPB.08/PPK/2025',
         ]);
 
@@ -365,15 +387,28 @@ class MonthlyClosingAndExportTest extends TestCase
         $response->assertSee('KANTOR WILAYAH PROVINSI LAMPUNG');
         $response->assertSee('Jalan Cut Mutia Nomor 23 A, Gulak Galik, Bandar Lampung 35214');
         $response->assertSee('kanwildjpb.lampung@kemenkeu.go.id');
-        $response->assertSee('DAFTAR REKAPITULASI KEHADIRAN DAN PEMOTONGAN HONORARIUM PPNPN');
+        $response->assertSee('REKAPITULASI KEHADIRAN');
+        $response->assertSee('PERIODE 22 OKT - 21 NOV 2026');
+        $response->assertSee('A. PRAMUBAKTI');
+        $response->assertSee('B. SATPAM');
+        $response->assertSee('C. SUPIR');
+        $response->assertSee('D. TEKNISI KOMPUTER, JARINGAN DAN LISTRIK');
+        $response->assertSee('E. SEKRETARIS');
+        $response->assertSee('TELAT 1 / PSW 1');
+        $response->assertSee('TOTAL POTONGAN');
+        $response->assertSee('NIHIL');
         $response->assertSee('SPK-20/WPB.08/PPK/2025');
-        $response->assertSee('Pejabat Pembuat Komitmen (PPK)');
-        $response->assertSee('Bandar Lampung');
-        $response->assertSee('Pak Dedi');
-        $response->assertSee('NIP. 196908021989121002');
+        $response->assertSee('Kepala Subbag TU dan RT');
+        $response->assertSee('Ditandatangani secara elektronik');
+        $response->assertSee('Dedi Supriadi');
+        $response->assertSee('NIP 198310262006021004');
+        $response->assertSee('MATRIKS REKAPITULASI KEHADIRAN HARIAN');
+        $response->assertSee('NON SATPAM');
         $response->assertDontSee('MOHAMAD AGUS PRIYANTO');
         $response->assertDontSee('Gatot Subroto');
-        $response->assertDontSee('*Dual Accumulation Isolation*');
+        $response->assertDontSee('Gaji Pokok');
+        $response->assertDontSee('Honor Bersih');
+        $response->assertDontSee('Rp ');
     }
 
     public function test_karyawan_cannot_access_export_endpoints(): void
@@ -423,7 +458,7 @@ class MonthlyClosingAndExportTest extends TestCase
         $this->assertSame('TL_1', $perUserData['daily_details'][0]['tl_category']);
         $this->assertEquals(16000.00, $perUserData['daily_details'][0]['deduction_amount']);
 
-        // Admin Filament page renders Kalkulator Per User cleanly
+        // Admin Filament page renders Kalkulator Per User cleanly with TL percentages only (no Rupiah/financials)
         $response = $this->actingAs($this->adminUser)
             ->get(route('filament.admin.pages.manage-monthly-closing', [
                 'year' => $year,
@@ -434,6 +469,10 @@ class MonthlyClosingAndExportTest extends TestCase
         $response->assertOk();
         $response->assertSee('Kalkulator Per User');
         $response->assertSee("Rincian Perhitungan Harian: {$this->employee->full_name}");
-        $response->assertSee('3.184.000');
+        $response->assertSee('0,5%');
+        $response->assertSee('Persentase TL (%)');
+        $response->assertDontSee('Gaji Pokok');
+        $response->assertDontSee('Honor Bersih');
+        $response->assertDontSee('Rp ');
     }
 }

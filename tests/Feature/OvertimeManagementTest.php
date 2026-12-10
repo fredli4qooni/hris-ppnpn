@@ -22,6 +22,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
+use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
 class OvertimeManagementTest extends TestCase
@@ -74,12 +75,24 @@ class OvertimeManagementTest extends TestCase
         $this->overtimeService = app(OvertimeService::class);
     }
 
-    public function test_overtime_duration_calculation_supports_fractional_hours_and_rejects_invalid_range(): void
+    public function test_overtime_duration_calculation_enforces_whole_hour_multiples_and_rejects_invalid_range(): void
     {
+        // Kelipatan 1 jam penuh: 1j 30m -> 1 Jam (60m), 2j 45m -> 2 Jam (120m)
         $result = $this->overtimeService->calculateTimeDuration('17:00', '18:30');
+        $this->assertSame(60, $result['duration_minutes']);
+        $this->assertSame(1.0, $result['duration_hours']);
 
-        $this->assertSame(90, $result['duration_minutes']);
-        $this->assertSame(1.5, $result['duration_hours']);
+        $resultTwo = $this->overtimeService->calculateTimeDuration('17:00', '19:45');
+        $this->assertSame(120, $resultTwo['duration_minutes']);
+        $this->assertSame(2.0, $resultTwo['duration_hours']);
+
+        // Under 1 full hour must be rejected
+        try {
+            $this->overtimeService->calculateTimeDuration('17:00', '17:45');
+            $this->fail('Expected ValidationException when duration < 60 minutes.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('end_time', $e->errors());
+        }
 
         $this->expectException(ValidationException::class);
         $this->overtimeService->calculateTimeDuration('19:00', '18:00');
@@ -360,7 +373,7 @@ class OvertimeManagementTest extends TestCase
             $this->assertTrue($emp1Row['has_overtime_letter']);
             $this->assertSame(2.0, (float) $emp1Row['overtime_hours_with_letter']);
             $this->assertFalse($emp2Row['has_overtime_letter']);
-            $this->assertSame(1.5, (float) $emp2Row['overtime_hours_without_letter']);
+            $this->assertSame(1.0, (float) $emp2Row['overtime_hours_without_letter']);
         } finally {
             Carbon::setTestNow();
         }
@@ -437,7 +450,28 @@ class OvertimeManagementTest extends TestCase
             $excelResp = $this->actingAs($this->pakDedi)
                 ->get(route('admin.overtime.recap.excel', ['year' => 2026, 'month' => 11]));
             $excelResp->assertOk();
-            $this->assertStringContainsString('text/csv', (string) $excelResp->headers->get('content-type'));
+            $this->assertStringContainsString(
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                (string) $excelResp->headers->get('content-type')
+            );
+
+            $tmpXlsx = tempnam(sys_get_temp_dir(), 'overtime_recap_').'.xlsx';
+            file_put_contents($tmpXlsx, $excelResp->streamedContent());
+            try {
+                $spreadsheet = IOFactory::load($tmpXlsx);
+                $this->assertSame(['Lembur', 'Potensi & SPTPL', 'datang pulang'], $spreadsheet->getSheetNames());
+
+                $flattened = collect($spreadsheet->getAllSheets())
+                    ->flatMap(fn ($sheet) => $sheet->toArray(null, false, false, false))
+                    ->flatten()
+                    ->filter(fn ($v) => $v !== null && $v !== '')
+                    ->implode(' | ');
+
+                $this->assertStringNotContainsString('Tarif', $flattened);
+                $this->assertStringNotContainsString('Rp ', $flattened);
+            } finally {
+                @unlink($tmpXlsx);
+            }
         } finally {
             Carbon::setTestNow();
         }
@@ -560,14 +594,15 @@ class OvertimeManagementTest extends TestCase
                 'early_leave_minutes' => 0,
             ]);
 
-            // Before conversion: detected as 2.5h Jenis B without letter, with suggested time window
+            // Before conversion: 150 minutes excess is floored to 2 whole hours (kelipatan 1 jam)
+            $expectedSuggestedEnd = Carbon::parse('2026-12-03 '.$posEnd, 'Asia/Jakarta')->addHours(2)->format('H:i');
             $recapBefore = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
             $day3Before = $recapBefore['items'][$this->employee->id]['days'][3];
-            $this->assertSame(2.5, (float) $day3Before['hours_without_letter']);
+            $this->assertSame(2.0, (float) $day3Before['hours_without_letter']);
             $this->assertSame(0.0, (float) $day3Before['hours_with_letter']);
             $this->assertSame($attendance->id, $day3Before['attendance_id']);
             $this->assertSame($posEnd, $day3Before['suggested_overtime_start']);
-            $this->assertSame($checkOutTime->format('H:i'), $day3Before['suggested_overtime_end']);
+            $this->assertSame($expectedSuggestedEnd, $day3Before['suggested_overtime_end']);
 
             // Karyawan cannot convert attendance into SPTPL
             try {
@@ -627,7 +662,7 @@ class OvertimeManagementTest extends TestCase
 
             $recapAfter = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
             $day3After = $recapAfter['items'][$this->employee->id]['days'][3];
-            $this->assertSame(2.5, (float) $day3After['hours_with_letter']);
+            $this->assertSame(2.0, (float) $day3After['hours_with_letter']);
             $this->assertSame(0.0, (float) $day3After['hours_without_letter']);
             $this->assertSame($approved->id, $day3After['approved_sptpl_id']);
             $this->assertSame('ADMIN_ISSUED', $day3After['status']);
@@ -717,6 +752,273 @@ class OvertimeManagementTest extends TestCase
             $this->assertTrue(Storage::disk('public')->exists($created->attachment_pdf_path));
             $this->assertTrue((bool) ($created->imported_pdf_summary['has_uploaded_letter'] ?? false));
             $this->assertSame(OvertimeRequest::STATUS_CANCELLED, $existingWithoutLetter->fresh()->status);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_potential_overtime_filter_and_batch_admin_selection_uses_whole_hours(): void
+    {
+        Storage::fake('public');
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 14, 0, 0, 'Asia/Jakarta'));
+
+        try {
+            $pos1End = substr((string) ($this->employee->position->default_end_time ?? '17:00:00'), 0, 5);
+            $pos2End = substr((string) ($this->secondEmployee->position->default_end_time ?? '17:00:00'), 0, 5);
+
+            // Employee 1: Workday (Selasa 2026-12-08) check-out +150m -> 2 whole hours potential overtime
+            $att1 = Attendance::create([
+                'employee_id' => $this->employee->id,
+                'position_id' => $this->employee->position_id,
+                'date' => '2026-12-08',
+                'check_in_at' => Carbon::create(2026, 12, 8, 7, 10, 0, 'Asia/Jakarta'),
+                'check_out_at' => Carbon::parse('2026-12-08 '.$pos1End, 'Asia/Jakarta')->addMinutes(150),
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            // Employee 2: Weekend (Minggu 2026-12-06) worked 2h 45m -> 2 whole hours holiday potential overtime
+            $att2 = Attendance::create([
+                'employee_id' => $this->secondEmployee->id,
+                'position_id' => $this->secondEmployee->position_id,
+                'date' => '2026-12-06',
+                'check_in_at' => Carbon::create(2026, 12, 6, 8, 0, 0, 'Asia/Jakarta'),
+                'check_out_at' => Carbon::create(2026, 12, 6, 10, 45, 0, 'Asia/Jakarta'),
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            // Employee 2: Normal workday (Rabu 2026-12-09) only +45m excess -> NOT potential overtime (< 1 hour)
+            Attendance::create([
+                'employee_id' => $this->secondEmployee->id,
+                'position_id' => $this->secondEmployee->position_id,
+                'date' => '2026-12-09',
+                'check_in_at' => Carbon::create(2026, 12, 9, 7, 15, 0, 'Asia/Jakarta'),
+                'check_out_at' => Carbon::parse('2026-12-09 '.$pos2End, 'Asia/Jakarta')->addMinutes(45),
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            $recap = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+
+            $this->assertSame(2, $recap['totals']['potential_overtime_count']);
+            $this->assertSame(3, $recap['totals']['attendance_recap_count']);
+            $this->assertCount(2, $recap['potential_overtime_rows']);
+            $this->assertSame(4.0, (float) $recap['totals']['total_hours_without_letter']);
+
+            foreach ($recap['potential_overtime_rows'] as $row) {
+                $this->assertTrue($row['is_potential_overtime']);
+                $this->assertTrue($row['can_select_for_sptpl']);
+                $this->assertSame(2, $row['potential_overtime_hours']);
+            }
+
+            // Filter page to Berpotensi Lembur
+            $response = $this->actingAs($this->masYudha)
+                ->get('/admin/overtime-recap-page?year=2026&month=12&filter=potential')
+                ->assertOk()
+                ->assertSee('Daftar Pegawai Berpotensi Lembur')
+                ->assertSee('07:10 WIB')
+                ->assertSee('08:00 WIB')
+                ->assertSee('10:45 WIB')
+                ->assertSee('2 Jam')
+                ->assertSee('Terbitkan SPTPL', false)
+                ->assertDontSee('2.5j')
+                ->assertDontSee('2.5 Jam')
+                ->assertDontSee('2,50');
+
+            // Admin selects both potential overtime rows and batch-creates SPTPLs with uploaded letter
+            $fakePdf = UploadedFile::fake()->create('lampiran-batch.pdf', 100, 'application/pdf');
+
+            Livewire::withQueryParams(['year' => 2026, 'month' => 12, 'filter' => 'potential'])
+                ->test(OvertimeRecapPage::class)
+                ->set('sptplAttachment', $fakePdf)
+                ->call(
+                    'createBatchSptplFromAttendances',
+                    [$att1->id, $att2->id],
+                    'Penerbitan massal SPTPL lembur potensial Desember',
+                    true
+                )
+                ->assertReturned(fn (array $res): bool => $res['ok'] === true && $res['created_count'] === 2);
+
+            $createdBatch = OvertimeRequest::query()
+                ->where('request_type', OvertimeRequest::TYPE_WITH_LETTER)
+                ->where('status', OvertimeRequest::STATUS_SUBMITTED)
+                ->with('items')
+                ->get();
+
+            $this->assertCount(2, $createdBatch);
+            foreach ($createdBatch as $req) {
+                $this->assertSame(120, $req->items->first()->duration_minutes);
+                $this->assertSame('2 Jam', $req->items->first()->getFormattedDuration());
+                $this->assertNotNull($req->attachment_pdf_path);
+                $this->assertTrue(Storage::disk('public')->exists($req->attachment_pdf_path));
+            }
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_overtime_template_caps_workday_2h_holiday_4h_and_exports_potential_xlsx_without_tariffs(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 9, 0, 0, 'Asia/Jakarta'));
+
+        try {
+            $pos1End = $this->employee->position?->work_end_time ?? '17:00:00';
+
+            // Workday (Senin 2026-12-07): 4h excess -> capped at 2h (Format Lembur PPNPN) & meal_eligible_days = 1
+            Attendance::create([
+                'employee_id' => $this->employee->id,
+                'position_id' => $this->employee->position_id,
+                'date' => '2026-12-07',
+                'check_in_at' => Carbon::create(2026, 12, 7, 7, 15, 0, 'Asia/Jakarta'),
+                'check_out_at' => Carbon::parse('2026-12-07 '.$pos1End, 'Asia/Jakarta')->addHours(4),
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            // Holiday/Weekend (Minggu 2026-12-06): 6h total -> capped at 4h (Format Lembur PPNPN) & meal_eligible_days = 2
+            Attendance::create([
+                'employee_id' => $this->secondEmployee->id,
+                'position_id' => $this->secondEmployee->position_id,
+                'date' => '2026-12-06',
+                'check_in_at' => Carbon::create(2026, 12, 6, 8, 0, 0, 'Asia/Jakarta'),
+                'check_out_at' => Carbon::create(2026, 12, 6, 14, 0, 0, 'Asia/Jakarta'),
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            $recap = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+            $emp1Row = $recap['items'][$this->employee->id];
+            $emp2Row = $recap['items'][$this->secondEmployee->id];
+
+            $this->assertSame(2.0, (float) $emp1Row['hours_without_letter']);
+            $this->assertSame(1, (int) $emp1Row['meal_eligible_days']);
+            $this->assertSame(4.0, (float) $emp2Row['hours_without_letter']);
+            $this->assertSame(1, (int) $emp2Row['meal_eligible_days']);
+
+            $resp = $this->actingAs($this->masYudha)
+                ->get(route('admin.overtime.recap.excel', [
+                    'year' => 2026,
+                    'month' => 12,
+                    'scope' => 'potential',
+                ]));
+            $resp->assertOk();
+            $this->assertStringContainsString(
+                'Potensi_Lembur_PPNPN_2026_12.xlsx',
+                (string) $resp->headers->get('content-disposition')
+            );
+
+            $tmpXlsx = tempnam(sys_get_temp_dir(), 'overtime_pot_').'.xlsx';
+            file_put_contents($tmpXlsx, $resp->streamedContent());
+            try {
+                $spreadsheet = IOFactory::load($tmpXlsx);
+                $this->assertSame(['Lembur', 'Potensi & SPTPL', 'datang pulang'], $spreadsheet->getSheetNames());
+
+                $flattened = collect($spreadsheet->getAllSheets())
+                    ->flatMap(fn ($sheet) => $sheet->toArray(null, false, false, false))
+                    ->flatten()
+                    ->filter(fn ($v) => $v !== null && $v !== '')
+                    ->implode(' | ');
+
+                $this->assertStringContainsString('DAFTAR POTENSI LEMBUR PPNPN', $flattened);
+                $this->assertStringNotContainsString('Tarif', $flattened);
+                $this->assertStringNotContainsString('Rp ', $flattened);
+            } finally {
+                @unlink($tmpXlsx);
+            }
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
+    public function test_mobile_optional_overtime_evidence_photo_surfaces_for_admin_and_supports_direct_sptpl_approval_and_bundle_pdf(): void
+    {
+        Storage::fake('public');
+        Carbon::setTestNow(Carbon::create(2026, 12, 7, 16, 0, 0, 'Asia/Jakarta'));
+
+        try {
+            $pos1End = $this->employee->position?->work_end_time ?? '17:00:00';
+
+            $attendance = Attendance::create([
+                'employee_id' => $this->employee->id,
+                'position_id' => $this->employee->position_id,
+                'date' => '2026-12-07',
+                'check_in_at' => Carbon::create(2026, 12, 7, 7, 10, 0, 'Asia/Jakarta'),
+                'check_out_at' => Carbon::parse('2026-12-07 '.$pos1End, 'Asia/Jakarta')->addHours(2)->addMinutes(20),
+                'status' => Attendance::STATUS_ON_TIME,
+                'late_minutes' => 0,
+                'early_leave_minutes' => 0,
+            ]);
+
+            $photo = UploadedFile::fake()->image('bukti-lembur.jpg', 320, 240);
+
+            $this->actingAs($this->employeeUser)
+                ->post(route('mobile.overtime.store'), [
+                    'start_date' => '2026-12-07',
+                    'end_date' => '2026-12-07',
+                    'start_time' => '17:00',
+                    'end_time' => '19:00',
+                    'description' => 'Menyiapkan dokumen pengadaan akhir tahun dan foto arsip',
+                    'attachment_pdf' => $photo,
+                ])
+                ->assertRedirect(route('mobile.overtime.index'));
+
+            $mobileReport = OvertimeRequest::query()
+                ->where('proposer_id', $this->employeeUser->id)
+                ->where('request_type', OvertimeRequest::TYPE_WITHOUT_LETTER)
+                ->whereHas('items', fn ($q) => $q->where('employee_id', $this->employee->id))
+                ->first();
+
+            $this->assertNotNull($mobileReport);
+            $this->assertNotNull($mobileReport->attachment_pdf_path);
+            $this->assertTrue(Storage::disk('public')->exists($mobileReport->attachment_pdf_path));
+
+            // Admin sees user_report_description & user_report_proof_url on the potential row
+            $recap = $this->overtimeService->getMonthlyOvertimeRecap(2026, 12);
+            $potentialRow = collect($recap['potential_overtime_rows'])->firstWhere('attendance_id', $attendance->id);
+
+            $this->assertNotNull($potentialRow);
+            $this->assertSame('Menyiapkan dokumen pengadaan akhir tahun dan foto arsip', $potentialRow['user_report_description']);
+            $this->assertNotNull($potentialRow['user_report_proof_url']);
+
+            // Admin directly creates & approves an official SPTPL in 1 click from potential list
+            $this->actingAs($this->masYudha);
+
+            Livewire::withQueryParams(['year' => 2026, 'month' => 12, 'filter' => 'potential'])
+                ->test(OvertimeRecapPage::class)
+                ->call(
+                    'createSptplFromAttendance',
+                    $attendance->id,
+                    '17:00',
+                    '19:00',
+                    $potentialRow['user_report_description'],
+                    true,
+                    true
+                )
+                ->assertReturned(fn (array $res): bool => $res['ok'] === true);
+
+            $approvedSptpl = OvertimeRequest::query()
+                ->where('request_type', OvertimeRequest::TYPE_WITH_LETTER)
+                ->where('status', OvertimeRequest::STATUS_APPROVED)
+                ->whereHas('items', fn ($q) => $q->where('employee_id', $this->employee->id))
+                ->first();
+
+            $this->assertNotNull($approvedSptpl);
+            $this->assertStringStartsWith('SPTPL-', (string) $approvedSptpl->letter_number);
+
+            // Printable Bundel SPTPL PDF renders the approved SPTPL cleanly without financial columns
+            $this->actingAs($this->masYudha)
+                ->get(route('admin.overtime.recap.sptpl-bundle', ['year' => 2026, 'month' => 12]))
+                ->assertOk()
+                ->assertSee($approvedSptpl->letter_number)
+                ->assertSee('Menyiapkan dokumen pengadaan akhir tahun dan foto arsip')
+                ->assertDontSee('Tarif')
+                ->assertDontSee('Rp ');
         } finally {
             Carbon::setTestNow();
         }

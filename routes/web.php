@@ -77,6 +77,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/admin/overtime/spkl/{overtimeMasterOrder}/print-pdf', [OvertimeReportController::class, 'printMasterOrder'])->name('admin.overtime.spkl.print');
     Route::get('/admin/overtime/recap/export-excel', [OvertimeReportController::class, 'exportRecapExcel'])->name('admin.overtime.recap.excel');
     Route::get('/admin/overtime/recap/export-pdf', [OvertimeReportController::class, 'exportRecapPdf'])->name('admin.overtime.recap.pdf');
+    Route::get('/admin/overtime/recap/sptpl-bundle', [OvertimeReportController::class, 'printMonthlySptplBundle'])->name('admin.overtime.recap.sptpl-bundle');
 
     // Protected Employee Mobile Portal
     Route::middleware(EnsurePasswordIsChanged::class)->group(function () {
@@ -92,6 +93,7 @@ Route::middleware('auth')->group(function () {
             Route::post('/mobile/attendance/fallback-check-in', [AttendanceController::class, 'fallbackCheckIn'])->name('mobile.attendance.fallback-check-in');
             Route::post('/mobile/attendance/check-out', [AttendanceController::class, 'checkOut'])->name('mobile.attendance.check-out');
         });
+        Route::post('/mobile/attendance/duty-assignment', [AttendanceController::class, 'submitDutyAssignment'])->name('mobile.attendance.duty-assignment');
         Route::get('/mobile/attendance/history', [AttendanceHistoryController::class, 'index'])->name('mobile.attendance.history');
         Route::get('/mobile/profile', [ProfileController::class, 'show'])->name('mobile.profile');
         Route::post('/mobile/profile/photo', [ProfileController::class, 'updatePhoto'])->name('mobile.profile.photo.update');
