@@ -710,6 +710,12 @@
                         <span>Lihat Bukti Surat Tugas</span>
                     </a>
                 </div>
+                <div
+                    x-show="selectedItem?.status === 'DUTY' && !selectedItem?.duty_letter_url"
+                    class="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 font-medium"
+                >
+                    Bukti Surat Tugas belum diunggah — dapat disusulkan lewat menu Presensi &rarr; Upload ST.
+                </div>
 
                 <!-- Close Button -->
                 <button 

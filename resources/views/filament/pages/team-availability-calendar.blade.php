@@ -216,6 +216,32 @@
             background-color: #c7d2fe;
             border-color: #6366f1;
         }
+        .tac-badge-duty.is-no-proof {
+            background-color: #eef2ff;
+            border-style: dashed;
+            border-color: #818cf8;
+            color: #4338ca;
+        }
+        .tac-empty-duty-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            min-height: 30px;
+            border-radius: 7px;
+            border: 1px dashed transparent;
+            background: transparent;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+        .tac-empty-duty-btn:hover {
+            border-color: #818cf8;
+            background-color: #eef2ff;
+        }
+        .tac-empty-duty-btn:hover .tac-dot-scheduled {
+            background-color: #4f46e5;
+            transform: scale(1.3);
+        }
         .tac-badge-leave {
             display: inline-flex;
             align-items: center;
@@ -415,7 +441,7 @@
                         <span>Matriks Ketersediaan & Jadwal Regu &bull; {{ $calendarData['month_name'] }}</span>
                     </h3>
                     <p class="text-[11px] text-gray-500 mt-0.5">
-                        Geser horizontal tabel di bawah untuk melihat seluruh tanggal kalender kerja bulan bersangkutan.
+                        Geser horizontal tabel di bawah. Klik sel presensi atau tanggal kosong (belum absen) untuk cek rincian atau ubah status menjadi Surat Tugas (ST) — upload bukti bisa menyusul.
                     </p>
                 </div>
             </div>
@@ -477,13 +503,16 @@
                                         @elseif($dState['status'] === 'COLLECTIVE_LEAVE')
                                             <span class="tac-pill-cb" title="Cuti Bersama: {{ $dState['label'] }}">CB</span>
                                         @elseif($dState['status'] === 'DUTY')
+                                            @php
+                                                $hasDutyProof = ! empty($dState['attendance']['duty_letter_url']);
+                                            @endphp
                                             <button
                                                 type="button"
-                                                class="tac-badge-duty"
-                                                title="Surat Tugas (ST) — Klik untuk melihat bukti surat tugas"
+                                                class="tac-badge-duty {{ $hasDutyProof ? '' : 'is-no-proof' }}"
+                                                title="{{ $hasDutyProof ? 'Surat Tugas (ST) — Klik untuk melihat bukti surat tugas' : 'Surat Tugas (ST) — Bukti belum diunggah (klik untuk susulkan bukti)' }}"
                                                 @click="openAttendance({{ json_encode($dState['attendance']) }})"
                                             >
-                                                ST
+                                                ST{{ $hasDutyProof ? '' : '*' }}
                                             </button>
                                         @elseif($dState['status'] === 'LEAVE_APPROVED')
                                             <span class="tac-badge-leave" title="Cuti/Izin Disetujui: {{ $dState['label'] }}">
@@ -515,7 +544,14 @@
                                                 <span class="tac-dot-present" title="Hadir Bertugas"></span>
                                             @endif
                                         @else
-                                            <span class="tac-dot-scheduled" title="Jadwal Reguler"></span>
+                                            <button
+                                                type="button"
+                                                class="tac-empty-duty-btn"
+                                                title="Belum absen — Klik untuk ubah status ke Surat Tugas (ST) / Tugas Keluar"
+                                                wire:click="mountAction('input_surat_tugas', {{ json_encode(['employee_id' => $row['id'], 'start_date' => $day['date'], 'end_date' => $day['date']]) }})"
+                                            >
+                                                <span class="tac-dot-scheduled transition-transform"></span>
+                                            </button>
                                         @endif
                                     </td>
                                 @endforeach
@@ -553,7 +589,7 @@
             </div>
             <div class="flex items-center gap-1.5">
                 <span class="tac-badge-duty" style="cursor:default;">ST</span>
-                <span>Surat Tugas (Bukti Terlampir)</span>
+                <span>Surat Tugas (Bukti Opsional / Bisa Disusulkan; * = Menunggu Upload Surat)</span>
             </div>
             <div class="flex items-center gap-1.5">
                 <span class="tac-badge-pending">⏳ Menunggu</span>
@@ -697,15 +733,31 @@
                             <span x-show="attendanceModal?.duty_letter_number" class="font-mono text-[10px]" x-text="'(' + attendanceModal?.duty_letter_number + ')'"></span>
                         </a>
                     </div>
+                    <div
+                        class="pt-2 border-t border-slate-200"
+                        x-show="attendanceModal?.is_duty_assignment && !attendanceModal?.duty_letter_url"
+                    >
+                        <div class="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 font-medium">
+                            Bukti Surat Tugas belum diunggah — tetap terhitung hadir dan surat dapat disusulkan nanti.
+                        </div>
+                    </div>
                 </div>
 
-                <button
-                    type="button"
-                    @click="closeAttendance()"
-                    class="w-full py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl transition cursor-pointer"
-                >
-                    Tutup
-                </button>
+                <div class="space-y-2">
+                    <button
+                        type="button"
+                        @click="const payload = { employee_id: attendanceModal.employee_id, start_date: attendanceModal.date, end_date: attendanceModal.date, duty_letter_number: attendanceModal.duty_letter_number || '', notes: attendanceModal.raw_notes || '' }; closeAttendance(); $wire.mountAction('input_surat_tugas', payload);"
+                        class="w-full py-2 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+                        x-text="attendanceModal?.is_duty_assignment ? 'Susulkan / Ubah Bukti Surat Tugas (ST)' : 'Ubah Status ke Surat Tugas (ST)'"
+                    ></button>
+                    <button
+                        type="button"
+                        @click="closeAttendance()"
+                        class="w-full py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl transition cursor-pointer"
+                    >
+                        Tutup
+                    </button>
+                </div>
             </div>
         </div>
 

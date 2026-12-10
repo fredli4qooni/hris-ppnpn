@@ -29,12 +29,25 @@ class CreateDutyAssignmentAction
             ->icon(Heroicon::OutlinedDocumentCheck)
             ->color('info')
             ->modalHeading('Catat Presensi Surat Tugas (ST)')
-            ->modalDescription('Pegawai yang melaksanakan Surat Tugas tetap dianggap hadir (0% potongan TL/PSW) meskipun tidak melakukan absen masuk/pulang. Wajib melampirkan bukti Surat Tugas.')
+            ->modalDescription('Pegawai yang melaksanakan Surat Tugas tetap dianggap hadir (0% potongan TL/PSW) meskipun tidak melakukan absen masuk/pulang. Upload bukti Surat Tugas bersifat opsional dan dapat disusulkan 1–2 hari kemudian saat surat resmi terbit.')
             ->visible(function (): bool {
                 /** @var User|null $user */
                 $user = Auth::user();
 
                 return (bool) ($user && ($user->hasRole('admin') || $user->hasRole('atasan') || $user->hasRole('supervisor')));
+            })
+            ->fillForm(function (array $arguments): array {
+                $today = now()->timezone('Asia/Jakarta')->toDateString();
+                $startDate = filled($arguments['start_date'] ?? null) ? (string) $arguments['start_date'] : $today;
+                $endDate = filled($arguments['end_date'] ?? null) ? (string) $arguments['end_date'] : $startDate;
+
+                return [
+                    'employee_id' => filled($arguments['employee_id'] ?? null) ? (int) $arguments['employee_id'] : null,
+                    'start_date' => $startDate,
+                    'end_date' => $endDate,
+                    'duty_letter_number' => filled($arguments['duty_letter_number'] ?? null) ? (string) $arguments['duty_letter_number'] : null,
+                    'notes' => filled($arguments['notes'] ?? null) ? (string) $arguments['notes'] : null,
+                ];
             })
             ->schema([
                 Select::make('employee_id')
@@ -74,32 +87,38 @@ class CreateDutyAssignmentAction
                     ->placeholder('Contoh: Mengikuti rapat koordinasi / mengantar surat dinas ke KPPN'),
 
                 FileUpload::make('duty_letter_path')
-                    ->label('Upload Bukti Surat Tugas (PDF / JPG / PNG, Wajib)')
+                    ->label('Upload Bukti Surat Tugas (PDF / JPG / PNG, Opsional)')
                     ->disk('public')
                     ->directory('duty-letters')
                     ->acceptedFileTypes(['application/pdf', 'image/jpeg', 'image/png'])
                     ->maxSize(5120)
-                    ->required()
-                    ->helperText('Unggah scan atau foto Surat Tugas resmi maksimal 5 MB.'),
+                    ->helperText('Opsional — dapat diunggah sekarang atau disusulkan 1–2 hari kemudian saat surat resmi terbit (maks. 5 MB).'),
             ])
             ->action(function (array $data): void {
                 /** @var User $actor */
                 $actor = Auth::user();
                 $employee = Employee::findOrFail((int) $data['employee_id']);
+                $proofPath = filled($data['duty_letter_path'] ?? null)
+                    ? (string) $data['duty_letter_path']
+                    : null;
 
                 $records = app(DutyAssignmentService::class)->recordDutyAssignment(
                     $employee,
                     Carbon::parse((string) $data['start_date'], 'Asia/Jakarta'),
                     Carbon::parse((string) $data['end_date'], 'Asia/Jakarta'),
-                    (string) $data['duty_letter_path'],
+                    $proofPath,
                     $actor,
                     $data['duty_letter_number'] ?? null,
                     $data['notes'] ?? null
                 );
 
+                $proofSuffix = $proofPath !== null
+                    ? 'dengan bukti terlampir.'
+                    : 'bukti Surat Tugas dapat diunggah menyusul saat surat resmi terbit.';
+
                 Notification::make()
                     ->title('Presensi Surat Tugas (ST) Tercatat')
-                    ->body("{$employee->full_name} tercatat hadir (ST) untuk {$records->count()} hari bertugas dengan bukti terlampir.")
+                    ->body("{$employee->full_name} tercatat hadir (ST) untuk {$records->count()} hari bertugas — {$proofSuffix}")
                     ->success()
                     ->send();
             });

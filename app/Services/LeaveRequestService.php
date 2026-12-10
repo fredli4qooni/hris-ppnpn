@@ -85,17 +85,10 @@ class LeaveRequestService
             }
         }
 
-        // Izin sakit wajib melampirkan surat keterangan dokter
+        // Izin sakit wajib melampirkan surat keterangan dokter; tugas kedinasan (ST) bersifat opsional
         if ($data['leave_type'] === LeaveRequest::TYPE_SICK_LEAVE && empty($data['attachment_path'])) {
             throw ValidationException::withMessages([
                 'attachment' => 'Pengajuan izin sakit wajib melampirkan surat keterangan dokter.',
-            ]);
-        }
-
-        // Izin tugas kedinasan (Surat Tugas) wajib melampirkan bukti surat tugas
-        if ($data['leave_type'] === LeaveRequest::TYPE_DUTY_LEAVE && empty($data['attachment_path'])) {
-            throw ValidationException::withMessages([
-                'attachment' => 'Pengajuan tugas kedinasan (Surat Tugas) wajib melampirkan bukti surat tugas.',
             ]);
         }
 
@@ -450,7 +443,12 @@ class LeaveRequestService
                     $cellStatus = 'DUTY';
                     $cellLabel = 'ST';
                     $cellColor = 'indigo';
+                    $rawNotes = filled($att->notes)
+                        ? trim((string) preg_replace('/^Surat Tugas(?:\s*\([^)]*\))?\s*-?\s*/i', '', (string) $att->notes))
+                        : '';
                     $attendanceDetail = [
+                        'employee_id' => $emp->id,
+                        'date' => $dateStr,
                         'employee_name' => $emp->full_name,
                         'employee_code' => $emp->employee_code,
                         'position' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
@@ -458,6 +456,7 @@ class LeaveRequestService
                         'status_label' => 'Surat Tugas (ST)',
                         'attendance_state' => 'duty',
                         'is_duty_assignment' => true,
+                        'has_duty_letter' => ! empty($att->duty_letter_path),
                         'duty_letter_number' => $att->duty_letter_number,
                         'duty_letter_url' => $resolvePhotoUrl($att->duty_letter_path),
                         'check_in_short' => 'ST',
@@ -472,6 +471,7 @@ class LeaveRequestService
                         'check_in_distance' => null,
                         'check_out_distance' => null,
                         'notes' => $att->notes,
+                        'raw_notes' => $rawNotes,
                         'holiday_name' => $d['holidayName'],
                         'is_national_holiday' => $d['isNationalHoliday'],
                         'is_collective_leave' => $d['isCollectiveLeave'],
@@ -516,12 +516,17 @@ class LeaveRequestService
                         : ($checkInWib ? '--:--' : null);
 
                     $attendanceDetail = [
+                        'employee_id' => $emp->id,
+                        'date' => $dateStr,
                         'employee_name' => $emp->full_name,
                         'employee_code' => $emp->employee_code,
                         'position' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
                         'formatted_date' => Carbon::parse($dateStr, 'Asia/Jakarta')->locale('id')->translatedFormat('l, d F Y'),
                         'status_label' => $att->getStatusLabel(),
                         'attendance_state' => $attendanceState,
+                        'is_duty_assignment' => false,
+                        'duty_letter_number' => $att->duty_letter_number,
+                        'duty_letter_url' => $resolvePhotoUrl($att->duty_letter_path),
                         'check_in_short' => $checkInShort,
                         'check_out_short' => $checkOutShort,
                         'check_in_full' => $checkInWib ? $checkInWib->format('H:i:s').' WIB' : '-',
@@ -534,6 +539,7 @@ class LeaveRequestService
                         'check_in_distance' => $att->check_in_distance_meters !== null ? round((float) $att->check_in_distance_meters) : null,
                         'check_out_distance' => $att->check_out_distance_meters !== null ? round((float) $att->check_out_distance_meters) : null,
                         'notes' => $att->notes,
+                        'raw_notes' => $att->notes ?? '',
                         'holiday_name' => $d['holidayName'],
                         'is_national_holiday' => $d['isNationalHoliday'],
                         'is_collective_leave' => $d['isCollectiveLeave'],

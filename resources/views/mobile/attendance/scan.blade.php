@@ -128,6 +128,11 @@
                 <p class="text-xs text-indigo-800 leading-relaxed">
                     {{ $todayAttendance->notes ?? 'Melaksanakan tugas kedinasan sesuai Surat Tugas resmi (0% potongan).' }}
                 </p>
+                @if(! $dutyLetterUrl)
+                    <p class="mt-2 inline-block px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 text-[11px] font-semibold border border-amber-200">
+                        Bukti Surat Tugas belum diunggah — dapat disusulkan 1–2 hari kemudian lewat tombol Upload ST / Susulkan Bukti di bawah.
+                    </p>
+                @endif
             </div>
             <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
                 @if($dutyLetterUrl)
@@ -785,7 +790,7 @@
                     </div>
                     <div class="min-w-0">
                         <h4 class="font-bold text-gray-900 text-xs leading-tight">Presensi Surat Tugas (ST)</h4>
-                        <p class="text-[11px] text-gray-500 leading-tight mt-0.5">Tetap dihitung hadir tanpa absen masuk/pulang dengan upload bukti Surat Tugas.</p>
+                        <p class="text-[11px] text-gray-500 leading-tight mt-0.5">Tetap dihitung hadir tanpa absen masuk/pulang. Bukti surat bisa langsung diupload atau disusulkan nanti.</p>
                     </div>
                 </div>
                 <button
@@ -793,7 +798,7 @@
                     @click="showDutyModal = true"
                     class="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-[11px] shadow-xs transition shrink-0 cursor-pointer"
                 >
-                    Upload ST
+                    {{ (isset($todayAttendance) && $todayAttendance && $todayAttendance->isDutyAssignment() && ! $dutyLetterUrl) ? 'Susulkan Bukti' : 'Upload ST' }}
                 </button>
             </div>
 
@@ -809,8 +814,8 @@
                 >
                     <div class="flex items-center justify-between border-b border-gray-100 pb-3">
                         <div>
-                            <h3 class="font-extrabold text-sm text-gray-900">Upload Bukti Surat Tugas (ST)</h3>
-                            <p class="text-[10px] text-gray-500">Presensi dianggap hadir &bull; Wajib melampirkan bukti ST</p>
+                            <h3 class="font-extrabold text-sm text-gray-900">Presensi / Bukti Surat Tugas (ST)</h3>
+                            <p class="text-[10px] text-gray-500">Presensi dianggap hadir &bull; Upload bukti opsional (bisa disusulkan)</p>
                         </div>
                         <button type="button" @click="showDutyModal = false" class="text-gray-400 hover:text-gray-600 p-1 cursor-pointer">✕</button>
                     </div>
@@ -833,18 +838,25 @@
                             </div>
                         </div>
 
+                        @php
+                            $prefillLetterNumber = old('duty_letter_number', (isset($todayAttendance) && $todayAttendance && $todayAttendance->isDutyAssignment()) ? $todayAttendance->duty_letter_number : '');
+                            $rawTodayDutyNotes = (isset($todayAttendance) && $todayAttendance && $todayAttendance->isDutyAssignment() && filled($todayAttendance->notes))
+                                ? trim((string) preg_replace('/^Surat Tugas(?:\s*\([^)]*\))?\s*-?\s*/i', '', (string) $todayAttendance->notes))
+                                : '';
+                            $prefillNotes = old('notes', $rawTodayDutyNotes);
+                        @endphp
                         <div>
                             <label for="st_letter_number" class="block text-[11px] font-bold text-gray-700 mb-1">Nomor Surat Tugas (Opsional)</label>
-                            <input type="text" id="st_letter_number" name="duty_letter_number" value="{{ old('duty_letter_number') }}" placeholder="Contoh: ST-123/WPB.08/2026" class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">
+                            <input type="text" id="st_letter_number" name="duty_letter_number" value="{{ $prefillLetterNumber }}" placeholder="Contoh: ST-123/WPB.08/2026" class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">
                         </div>
 
                         <div>
                             <label for="st_notes" class="block text-[11px] font-bold text-gray-700 mb-1">Uraian Tugas <span class="text-rose-500">*</span></label>
-                            <textarea id="st_notes" name="notes" rows="2" required placeholder="Tuliskan kegiatan sesuai Surat Tugas..." class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">{{ old('notes') }}</textarea>
+                            <textarea id="st_notes" name="notes" rows="2" required placeholder="Tuliskan kegiatan sesuai Surat Tugas..." class="w-full text-xs rounded-xl border-gray-200 bg-gray-50 p-2.5">{{ $prefillNotes }}</textarea>
                         </div>
 
                         <div>
-                            <label class="block text-[11px] font-bold text-gray-700 mb-1">Bukti Surat Tugas (PDF/JPG/PNG, Wajib) <span class="text-rose-500">*</span></label>
+                            <label class="block text-[11px] font-bold text-gray-700 mb-1">Bukti Surat Tugas (PDF/JPG/PNG, Opsional)</label>
                             <label
                                 @dragover.prevent="dragOver = true"
                                 @dragleave.prevent="dragOver = false"
@@ -853,14 +865,13 @@
                                 class="flex flex-col items-center justify-center p-4 border-2 border-dashed rounded-2xl cursor-pointer text-center transition"
                             >
                                 <svg class="w-6 h-6 text-indigo-600 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
-                                <span class="text-xs font-semibold text-gray-700" x-text="dutyFileName || 'Tarik & lepas file atau klik Browse'"></span>
-                                <span class="text-[10px] text-gray-400 mt-0.5">Maksimal 5 MB (PDF, JPG, PNG)</span>
+                                <span class="text-xs font-semibold text-gray-700" x-text="dutyFileName || 'Tarik &amp; lepas file atau klik Browse'"></span>
+                                <span class="text-[10px] text-gray-400 mt-0.5">Opsional — bisa disusulkan nanti (Maks. 5 MB PDF/JPG/PNG)</span>
                                 <input
                                     x-ref="dutyInput"
                                     type="file"
                                     name="duty_letter"
                                     accept=".pdf,.jpg,.jpeg,.png"
-                                    required
                                     @change="if ($event.target.files.length) { dutyFileName = $event.target.files[0].name; }"
                                     class="hidden"
                                 >

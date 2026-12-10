@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Filament\Pages\ManageMonthlyClosing;
+use App\Filament\Pages\TeamAvailabilityCalendar;
 use App\Models\Attendance;
 use App\Models\Employee;
 use App\Models\LeaveRequest;
@@ -52,23 +53,61 @@ class DutyAssignmentTest extends TestCase
         $this->closingService = app(MonthlyClosingService::class);
     }
 
-    public function test_user_cannot_submit_surat_tugas_without_proof_file(): void
+    public function test_user_can_submit_surat_tugas_without_proof_and_attach_proof_later(): void
     {
-        $response = $this->actingAs($this->karyawanUser)
-            ->postJson(route('mobile.attendance.duty-assignment'), [
-                'start_date' => '2026-11-18',
-                'end_date' => '2026-11-18',
-                'duty_letter_number' => 'ST-001/WPB.08/2026',
-                'notes' => 'Mengantar dokumen resmi ke KPPN Metro',
-            ]);
+        Carbon::setTestNow(Carbon::parse('2026-11-18 09:00:00', 'Asia/Jakarta'));
 
-        $response->assertStatus(422)
-            ->assertJsonValidationErrors(['duty_letter']);
+        try {
+            // 1. Submit Surat Tugas initially WITHOUT proof file (surat belum terbit)
+            $response = $this->actingAs($this->karyawanUser)
+                ->postJson(route('mobile.attendance.duty-assignment'), [
+                    'start_date' => '2026-11-18',
+                    'end_date' => '2026-11-18',
+                    'notes' => 'Mengantar dokumen resmi ke KPPN Metro',
+                ]);
 
-        $this->assertDatabaseMissing('attendances', [
-            'employee_id' => $this->employee->id,
-            'status' => Attendance::STATUS_DUTY,
-        ]);
+            $response->assertOk()
+                ->assertJsonPath('success', true)
+                ->assertJsonPath('data.days_recorded', 1)
+                ->assertJsonPath('data.duty_letter_url', null);
+
+            $attendance = Attendance::where('employee_id', $this->employee->id)
+                ->whereDate('date', '2026-11-18')
+                ->first();
+
+            $this->assertNotNull($attendance);
+            $this->assertSame(Attendance::STATUS_DUTY, $attendance->status);
+            $this->assertNull($attendance->duty_letter_path);
+            $this->assertSame(0.00, (float) $attendance->deduction_percentage);
+            $this->assertSame('Surat Tugas - Mengantar dokumen resmi ke KPPN Metro', $attendance->notes);
+
+            // 2. Attach proof 1-2 days later once official letter is issued
+            Carbon::setTestNow(Carbon::parse('2026-11-20 10:00:00', 'Asia/Jakarta'));
+            $delayedProof = UploadedFile::fake()->create('surat_tugas_susulan.pdf', 250, 'application/pdf');
+
+            $attachResponse = $this->actingAs($this->karyawanUser)
+                ->postJson(route('mobile.attendance.duty-assignment'), [
+                    'start_date' => '2026-11-18',
+                    'end_date' => '2026-11-18',
+                    'duty_letter_number' => 'ST-001/WPB.08/2026',
+                    'notes' => 'Surat Tugas - Mengantar dokumen resmi ke KPPN Metro',
+                    'duty_letter' => $delayedProof,
+                ]);
+
+            $attachResponse->assertOk()
+                ->assertJsonPath('success', true);
+
+            $attendance->refresh();
+            $this->assertSame('ST-001/WPB.08/2026', $attendance->duty_letter_number);
+            $this->assertNotNull($attendance->duty_letter_path);
+            $this->assertSame('Surat Tugas (ST-001/WPB.08/2026) - Mengantar dokumen resmi ke KPPN Metro', $attendance->notes);
+
+            /** @var FilesystemAdapter $publicDisk */
+            $publicDisk = Storage::disk('public');
+            $publicDisk->assertExists($attendance->duty_letter_path);
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_user_can_submit_surat_tugas_with_proof_upload_counting_as_present(): void
@@ -221,17 +260,91 @@ class DutyAssignmentTest extends TestCase
         $this->assertNotNull($attendance->duty_letter_path);
     }
 
-    public function test_leave_request_type_duty_leave_requires_attachment(): void
+    public function test_leave_request_type_duty_leave_allows_optional_attachment_while_sick_still_requires_it(): void
     {
-        $this->expectException(ValidationException::class);
-
-        app(LeaveRequestService::class)->submit($this->employee, [
+        $dutyLeave = app(LeaveRequestService::class)->submit($this->employee, [
             'leave_type' => LeaveRequest::TYPE_DUTY_LEAVE,
             'start_date' => '2026-11-16',
             'end_date' => '2026-11-16',
-            'reason' => 'Dinas luar kota',
+            'reason' => 'Dinas luar kota, surat tugas menyusul',
             'attachment_path' => null,
         ]);
+
+        $this->assertSame(LeaveRequest::TYPE_DUTY_LEAVE, $dutyLeave->leave_type);
+        $this->assertNull($dutyLeave->attachment_path);
+
+        $this->expectException(ValidationException::class);
+
+        app(LeaveRequestService::class)->submit($this->employee, [
+            'leave_type' => LeaveRequest::TYPE_SICK_LEAVE,
+            'start_date' => '2026-11-17',
+            'end_date' => '2026-11-17',
+            'reason' => 'Demam tinggi',
+            'attachment_path' => null,
+        ]);
+    }
+
+    public function test_admin_can_mark_absent_employee_as_surat_tugas_from_calendar_without_proof_and_attach_later(): void
+    {
+        $this->actingAs($this->adminUser);
+
+        // Admin clicks empty workday cell on Kalender Regu Kerja to convert to Surat Tugas (without file yet)
+        Livewire::test(TeamAvailabilityCalendar::class, ['selectedYear' => 2026, 'selectedMonth' => 11])
+            ->mountAction('input_surat_tugas', [
+                'employee_id' => $this->employee->id,
+                'start_date' => '2026-11-19',
+                'end_date' => '2026-11-19',
+            ])
+            ->assertActionDataSet([
+                'employee_id' => $this->employee->id,
+                'start_date' => '2026-11-19',
+                'end_date' => '2026-11-19',
+            ])
+            ->fillForm([
+                'employee_id' => $this->employee->id,
+                'start_date' => '2026-11-19',
+                'end_date' => '2026-11-19',
+                'notes' => 'Tugas dinas luar mengantar dokumen ke Kanwil',
+            ])
+            ->callMountedAction()
+            ->assertHasNoActionErrors();
+
+        $attendance = Attendance::where('employee_id', $this->employee->id)
+            ->whereDate('date', '2026-11-19')
+            ->first();
+
+        $this->assertNotNull($attendance);
+        $this->assertSame(Attendance::STATUS_DUTY, $attendance->status);
+        $this->assertNull($attendance->duty_letter_path);
+        $this->assertSame(0.00, (float) $attendance->deduction_percentage);
+
+        // Counted as present (ST) with 0% deduction in monthly recap
+        $payroll = $this->closingService->getPayrollData(2026, 11, $this->employee->id);
+        $this->assertSame(1, $payroll['items'][0]['duty_count']);
+        $this->assertSame('NIHIL', $payroll['items'][0]['total_potongan_display']);
+
+        // Calendar renders ST* badge indicating delayed proof
+        $this->actingAs($this->adminUser)
+            ->get(route('filament.admin.pages.team-availability-calendar', ['year' => 2026, 'month' => 11]))
+            ->assertOk()
+            ->assertSee('ST*');
+
+        // 2 days later Admin attaches proof file without losing status
+        $proofFile = UploadedFile::fake()->create('st_resmi_susulan.pdf', 180, 'application/pdf');
+        Livewire::test(TeamAvailabilityCalendar::class, ['selectedYear' => 2026, 'selectedMonth' => 11])
+            ->callAction('input_surat_tugas', [
+                'employee_id' => $this->employee->id,
+                'start_date' => '2026-11-19',
+                'end_date' => '2026-11-19',
+                'duty_letter_number' => 'ST-777/WPB.08/2026',
+                'notes' => 'Tugas dinas luar mengantar dokumen ke Kanwil',
+                'duty_letter_path' => $proofFile,
+            ])
+            ->assertHasNoActionErrors();
+
+        $attendance->refresh();
+        $this->assertSame('ST-777/WPB.08/2026', $attendance->duty_letter_number);
+        $this->assertNotNull($attendance->duty_letter_path);
     }
 
     public function test_locked_period_blocks_surat_tugas_submission(): void

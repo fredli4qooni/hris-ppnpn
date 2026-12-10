@@ -971,23 +971,24 @@ class AttendanceController extends Controller
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'duty_letter_number' => ['nullable', 'string', 'max:120'],
             'notes' => ['required', 'string', 'min:3', 'max:500'],
-            'duty_letter' => ['required', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
+            'duty_letter' => ['nullable', 'file', 'mimes:pdf,jpg,jpeg,png', 'max:5120'],
         ], [
             'start_date.required' => 'Tanggal mulai Surat Tugas wajib diisi.',
             'end_date.required' => 'Tanggal selesai Surat Tugas wajib diisi.',
             'end_date.after_or_equal' => 'Tanggal selesai tidak boleh sebelum tanggal mulai.',
             'notes.required' => 'Uraian penugasan wajib diisi.',
-            'duty_letter.required' => 'Bukti Surat Tugas wajib diunggah.',
             'duty_letter.mimes' => 'Format bukti Surat Tugas harus berupa PDF, JPG, atau PNG.',
             'duty_letter.max' => 'Ukuran berkas bukti Surat Tugas maksimal 5 MB.',
         ]);
 
-        $path = app(FileUploadSanitizerService::class)->sanitizeAndStore(
-            $request->file('duty_letter'),
-            'duty-letters',
-            'public',
-            'duty_letter'
-        );
+        $path = $request->hasFile('duty_letter')
+            ? app(FileUploadSanitizerService::class)->sanitizeAndStore(
+                $request->file('duty_letter'),
+                'duty-letters',
+                'public',
+                'duty_letter'
+            )
+            : null;
 
         $records = app(DutyAssignmentService::class)->recordDutyAssignment(
             $employee,
@@ -999,7 +1000,9 @@ class AttendanceController extends Controller
             $validated['notes']
         );
 
-        $message = "Presensi Surat Tugas (ST) berhasil dicatat ({$records->count()} hari bertugas) dengan bukti terlampir.";
+        $message = $path !== null
+            ? "Presensi Surat Tugas (ST) berhasil dicatat ({$records->count()} hari bertugas) dengan bukti terlampir."
+            : "Presensi Surat Tugas (ST) berhasil dicatat ({$records->count()} hari bertugas). Bukti Surat Tugas dapat diunggah menyusul setelah surat terbit.";
 
         if ($request->expectsJson()) {
             return response()->json([
@@ -1007,7 +1010,7 @@ class AttendanceController extends Controller
                 'message' => $message,
                 'data' => [
                     'days_recorded' => $records->count(),
-                    'duty_letter_url' => '/storage/'.ltrim($path, '/'),
+                    'duty_letter_url' => $path !== null ? '/storage/'.ltrim($path, '/') : null,
                 ],
             ]);
         }
