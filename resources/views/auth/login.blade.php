@@ -1,15 +1,27 @@
 <x-layouts.auth title="Masuk ke Sistem">
-    <div class="bg-white rounded-2xl shadow-lg border border-gray-100 p-6 sm:p-8">
-        <!-- Logo & Header -->
-        <div class="text-center mb-6">
-            <div class="flex justify-center mb-3">
-                <img src="{{ asset('images/logo-djpb.png') }}" alt="Logo DJPb" class="h-16 w-auto object-contain">
-            </div>
-            <h2 class="text-xl font-bold text-[#0B2A4A]">Masuk ke Akun Anda</h2>
-            <p class="text-xs text-gray-500 mt-1">Portal Presensi Pegawai PPNPN Kanwil DJPb Lampung</p>
+    <div class="bg-white rounded-3xl shadow-[0_8px_24px_rgba(11,42,74,0.08)] border border-slate-200/70 overflow-hidden">
+        <!-- Mini Building Banner Matching Home & Profile -->
+        <div class="relative h-20 bg-gradient-to-br from-[#004B94] via-[#0058A8] to-[#1876CA] border-b-2 border-[#F8B810]/80 overflow-hidden pointer-events-none select-none">
+            @if(file_exists(public_path('images/banner-djpb-lampung.jpg')))
+                <img src="{{ asset('images/banner-djpb-lampung.jpg') }}" alt="Gedung Kanwil DJPb Lampung" class="w-full h-full object-cover object-center opacity-90">
+                <div
+                    class="absolute inset-0"
+                    style="background: linear-gradient(105deg, rgba(0, 62, 128, 0.25) 0%, rgba(0, 88, 168, 0.14) 55%, rgba(21, 123, 212, 0.06) 100%);"
+                ></div>
+            @endif
         </div>
 
-        <form method="POST" action="{{ route('login') }}" class="space-y-5">
+        <div class="px-6 pb-6 sm:px-8 sm:pb-8">
+            <!-- Logo & Header -->
+            <div class="text-center mb-6 relative">
+                <div class="w-18 h-18 mx-auto -mt-9 mb-3 rounded-2xl bg-white shadow-md ring-4 ring-white p-2 flex items-center justify-center">
+                    <img src="{{ asset('images/logo-djpb.png') }}" alt="Logo DJPb" class="h-full w-auto object-contain">
+                </div>
+                <h2 class="text-xl font-extrabold text-[#0B2A4A]">Masuk ke Akun Anda</h2>
+                <p class="text-xs text-slate-500 mt-1">Portal Presensi Pegawai PPNPN Kanwil DJPb Lampung</p>
+            </div>
+
+            <form method="POST" action="{{ route('login') }}" class="space-y-5">
             @csrf
 
             <!-- Username / Email Field -->
@@ -24,7 +36,7 @@
                     value="{{ old('login') }}" 
                     required 
                     autofocus 
-                    class="w-full px-4 py-2.5 rounded-lg border @error('login') border-red-500 @else border-gray-300 @enderror focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8] text-sm transition outline-none"
+                    class="w-full px-4 py-2.5 rounded-xl border @error('login') border-red-500 @else border-slate-200 @enderror bg-[#F8FAFC] focus:bg-white focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8] text-sm transition outline-none"
                     placeholder="Masukkan username atau email"
                 >
                 @error('login')
@@ -43,7 +55,7 @@
                         id="password" 
                         name="password" 
                         required 
-                        class="w-full px-4 py-2.5 pr-11 rounded-lg border @error('password') border-red-500 @else border-gray-300 @enderror focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8] text-sm transition outline-none"
+                        class="w-full px-4 py-2.5 pr-11 rounded-xl border @error('password') border-red-500 @else border-slate-200 @enderror bg-[#F8FAFC] focus:bg-white focus:ring-2 focus:ring-[#0058A8] focus:border-[#0058A8] text-sm transition outline-none"
                         placeholder="Masukkan kata sandi"
                     >
                     <button 
@@ -78,14 +90,15 @@
                 </label>
             </div>
 
-            <!-- Submit Button (Solid DJPb Blue) -->
-            <button 
-                type="submit" 
-                class="w-full py-3 px-4 rounded-lg bg-[#0058A8] hover:bg-[#0B2A4A] text-white font-semibold text-sm shadow transition duration-150 flex items-center justify-center space-x-2 cursor-pointer"
+            <!-- Submit Button (DJPb Royal Blue Gradient) -->
+            <button
+                type="submit"
+                class="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#0058A8] via-[#0C6CC4] to-[#157BD4] hover:brightness-105 text-white font-bold text-sm shadow-[0_6px_16px_rgba(0,88,168,0.28)] transition duration-150 flex items-center justify-center space-x-2 cursor-pointer"
             >
                 <span>Masuk Sekarang</span>
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path></svg>
             </button>
         </form>
+        </div>
     </div>
 </x-layouts.auth>
