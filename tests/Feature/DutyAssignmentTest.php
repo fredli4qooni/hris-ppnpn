@@ -446,4 +446,106 @@ class DutyAssignmentTest extends TestCase
             Carbon::setTestNow();
         }
     }
+
+    public function test_morning_check_in_with_afternoon_surat_tugas_records_pulang_st_and_counts_as_present_without_lupa_absen(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-11-18 14:00:00', 'Asia/Jakarta'));
+
+        try {
+            // Employee checked in at the office in the morning, but has no check_out_at yet
+            $morningAtt = Attendance::create([
+                'employee_id' => $this->employee->id,
+                'position_id' => $this->employee->position_id,
+                'date' => '2026-11-18',
+                'check_in_at' => Carbon::parse('2026-11-18 07:15:00', 'Asia/Jakarta'),
+                'check_out_at' => null,
+                'status' => Attendance::STATUS_ON_TIME,
+                'tl_category' => Attendance::TL_NONE,
+                'deduction_percentage' => 0.00,
+                'shift_type' => Attendance::SHIFT_NORMAL,
+            ]);
+
+            // Afternoon: Employee goes out on Surat Tugas (no office checkout needed; ST proof optional)
+            $response = $this->actingAs($this->karyawanUser)
+                ->postJson(route('mobile.attendance.duty-assignment'), [
+                    'start_date' => '2026-11-18',
+                    'end_date' => '2026-11-18',
+                    'duty_letter_number' => 'ST-450/WPB.08/2026',
+                    'notes' => 'Tugas dinas ke KPPN sampai sore',
+                ]);
+
+            $response->assertOk()
+                ->assertJsonPath('success', true);
+
+            $morningAtt->refresh();
+            $this->assertSame(Attendance::STATUS_DUTY, $morningAtt->status);
+            $this->assertTrue($morningAtt->isDutyCheckOut());
+            $this->assertNotNull($morningAtt->check_in_at);
+            $this->assertNull($morningAtt->check_out_at);
+            $this->assertSame('Hadir (Pulang ST)', $morningAtt->getStatusLabel());
+            $this->assertSame('Pulang ST (ST-450/WPB.08/2026) - Tugas dinas ke KPPN sampai sore', $morningAtt->notes);
+            $this->assertSame(0.00, (float) $morningAtt->deduction_percentage);
+
+            // Counted as present (duty_count=1, lupa_absen_count=0, 0% deduction / NIHIL) in cut-off Nov 2026
+            Carbon::setTestNow(Carbon::parse('2026-11-20 10:00:00', 'Asia/Jakarta'));
+            $payroll = $this->closingService->getPayrollData(2026, 11, $this->employee->id);
+            $item = $payroll['items'][0];
+            $this->assertSame(1, $item['duty_count']);
+            $this->assertSame(0, $item['lupa_absen_count']);
+            $this->assertEquals(0.00, $item['total_deduction_percentage']);
+            $this->assertSame('NIHIL', $item['total_potongan_display']);
+
+            // Mobile home, scanner & history all display Pulang ST alongside morning check-in
+            Carbon::setTestNow(Carbon::parse('2026-11-18 17:30:00', 'Asia/Jakarta'));
+            $this->actingAs($this->karyawanUser)
+                ->get(route('mobile.home'))
+                ->assertOk()
+                ->assertSee('Hadir (Pulang ST)')
+                ->assertSee('07:15');
+
+            $this->actingAs($this->karyawanUser)
+                ->get(route('mobile.attendance'))
+                ->assertOk()
+                ->assertSee('Masuk Kantor + Pulang ST')
+                ->assertSee('Pulang ST')
+                ->assertSee('07:15 WIB');
+
+            $this->actingAs($this->karyawanUser)
+                ->get(route('mobile.attendance.history', ['year' => 2026, 'month' => 11]))
+                ->assertOk()
+                ->assertSee('Pulang ST')
+                ->assertSee('07:15');
+
+            // Admin Kalender Regu Kerja & Excel `datang pulang` show morning 07:15 + Pulang ST
+            $this->actingAs($this->adminUser)
+                ->get(route('filament.admin.pages.team-availability-calendar', ['year' => 2026, 'month' => 11]))
+                ->assertOk()
+                ->assertSee('07:15')
+                ->assertSee('Pulang ST');
+
+            $excelResponse = $this->actingAs($this->adminUser)
+                ->get(route('admin.payroll.export-excel', ['year' => 2026, 'month' => 11]));
+            $excelResponse->assertOk();
+
+            ob_start();
+            $excelResponse->sendContent();
+            $binary = ob_get_clean();
+            $tmpPath = tempnam(sys_get_temp_dir(), 'hris_pulang_st_').'.xlsx';
+            file_put_contents($tmpPath, $binary);
+
+            try {
+                $spreadsheet = IOFactory::load($tmpPath);
+                $dpSheet = $spreadsheet->getSheetByName('datang pulang');
+                $this->assertNotNull($dpSheet);
+
+                $flattened = collect($dpSheet->toArray())->flatten()->filter()->implode(' | ');
+                $this->assertStringContainsString('07:15', $flattened);
+                $this->assertStringContainsString('Pulang ST', $flattened);
+            } finally {
+                @unlink($tmpPath);
+            }
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
 }

@@ -4,6 +4,11 @@
             viewMode: 'calendar',
             showDetailModal: false,
             selectedItem: null,
+            showDateModal: false,
+            selectedDay: null,
+            showStForm: false,
+            stDragOver: false,
+            stFileName: '',
             showHolidayModal: false,
             selectedHoliday: null,
             showKpiModal: false,
@@ -15,6 +20,23 @@
             closeDetail() {
                 this.showDetailModal = false;
                 this.selectedItem = null;
+            },
+            openDateModal(dayPayload) {
+                this.selectedDay = dayPayload;
+                this.showStForm = false;
+                this.stDragOver = false;
+                this.stFileName = '';
+                this.showDateModal = true;
+            },
+            closeDateModal() {
+                this.showDateModal = false;
+                this.showStForm = false;
+                this.stDragOver = false;
+                this.stFileName = '';
+                this.selectedDay = null;
+            },
+            openStForm() {
+                this.showStForm = true;
             },
             openHoliday(item) {
                 this.selectedHoliday = item;
@@ -138,16 +160,21 @@
                     @php
                         $cellClasses = match($cell['state']) {
                             'duty' => 'bg-indigo-50/90 border-indigo-300 hover:border-indigo-500',
+                            'leave' => 'bg-sky-50/90 border-sky-300 hover:border-sky-500',
+                            'leave_pending' => 'bg-sky-50/50 border-dashed border-sky-300 hover:border-sky-500',
                             'on_time' => 'bg-emerald-50/90 border-emerald-200 hover:border-emerald-400',
                             'tolerance' => 'bg-amber-50/90 border-amber-300 hover:border-amber-500',
                             'late' => 'bg-rose-50/90 border-rose-300 hover:border-rose-500',
                             'national_holiday' => 'bg-red-50/90 border-red-200 hover:border-red-400',
                             'collective_leave' => 'bg-orange-50/90 border-orange-200 hover:border-orange-400',
-                            default => $cell['is_weekend'] ? 'bg-slate-50/80 border-gray-100' : 'bg-white border-gray-100',
+                            default => $cell['is_weekend']
+                                ? 'bg-slate-50/80 border-gray-100 hover:border-[#0058A8]/40 hover:bg-slate-100/80'
+                                : 'bg-white border-gray-100 hover:border-[#0058A8]/50 hover:bg-blue-50/30',
                         };
                         $todayRing = $cell['is_today'] ? 'ring-2 ring-[#0058A8] border-[#0058A8]' : '';
                         $inColor = match($cell['state']) {
                             'duty' => 'text-indigo-700',
+                            'leave', 'leave_pending' => 'text-sky-700',
                             'on_time' => 'text-emerald-700',
                             'tolerance' => 'text-amber-700',
                             'late' => 'text-rose-600',
@@ -158,65 +185,63 @@
                             $cell['is_national_holiday'] => 'text-red-600',
                             $cell['is_collective_leave'] => 'text-orange-700',
                             $cell['is_weekend'] => 'text-rose-500',
-                            default => $cell['attendance'] ? 'text-gray-800' : 'text-gray-700',
+                            default => ($cell['attendance'] || $cell['leave']) ? 'text-gray-800' : 'text-gray-700',
                         };
-                        $holidayPayload = $cell['holiday_name'] ? [
+                        $dayModalPayload = [
+                            'date' => $cell['date'],
                             'formatted_date' => $cell['formatted_date'],
-                            'name' => $cell['holiday_name'],
-                            'notes' => $cell['holiday_notes'],
+                            'day_label' => $cell['day_label'],
+                            'state' => $cell['state'],
+                            'is_weekend' => $cell['is_weekend'],
+                            'holiday_name' => $cell['holiday_name'],
+                            'holiday_notes' => $cell['holiday_notes'],
                             'is_national_holiday' => $cell['is_national_holiday'],
                             'is_collective_leave' => $cell['is_collective_leave'],
-                        ] : null;
+                            'attendance' => $cell['attendance'],
+                            'leave' => $cell['leave'],
+                        ];
+                        $cellTitle = $cell['formatted_date'];
+                        if ($cell['holiday_name']) {
+                            $cellTitle .= ' — '.$cell['holiday_name'];
+                        } elseif ($cell['leave']) {
+                            $cellTitle .= ' — '.$cell['leave']['type_label'].' ('.$cell['leave']['status_label'].')';
+                        }
                     @endphp
 
-                    @if($cell['attendance'])
-                        <button 
-                            type="button"
-                            @click="openDetail({{ json_encode($cell['attendance']) }})"
-                            title="{{ $cell['holiday_name'] ? $cell['holiday_name'].' (Presensi Tercatat)' : $cell['formatted_date'] }}"
-                            class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center transition cursor-pointer shadow-2xs relative"
-                        >
-                            <div class="flex items-center justify-center gap-0.5">
-                                <span class="text-xs font-extrabold leading-none {{ $dayNumColor }}">
-                                    {{ $cell['day'] }}
-                                </span>
-                                @if($cell['is_national_holiday'])
-                                    <span class="px-1 rounded bg-red-600 text-white text-[7px] font-extrabold leading-tight">LN</span>
-                                @elseif($cell['is_collective_leave'])
-                                    <span class="px-1 rounded bg-orange-500 text-white text-[7px] font-extrabold leading-tight">CB</span>
-                                @endif
-                            </div>
-                            <div class="w-full space-y-0.5 leading-none mt-1">
-                                <div class="text-[9px] font-bold font-mono {{ $inColor }}">
-                                    {{ $cell['check_in_short'] }}
-                                </div>
-                                <div class="text-[9px] font-medium font-mono text-gray-500">
-                                    {{ $cell['check_out_short'] }}
-                                </div>
-                            </div>
-                        </button>
-                    @elseif($holidayPayload)
-                        <button
-                            type="button"
-                            @click="openHoliday({{ json_encode($holidayPayload) }})"
-                            title="{{ $cell['formatted_date'] }} — {{ $cell['holiday_name'] }}"
-                            class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center transition cursor-pointer shadow-2xs"
-                        >
+                    <button
+                        type="button"
+                        @click="openDateModal({{ json_encode($dayModalPayload) }})"
+                        title="{{ $cellTitle }}"
+                        class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center transition cursor-pointer shadow-2xs relative"
+                    >
+                        <div class="flex items-center justify-center gap-0.5">
                             <span class="text-xs font-extrabold leading-none {{ $dayNumColor }}">
                                 {{ $cell['day'] }}
                             </span>
+                            @if($cell['is_national_holiday'])
+                                <span class="px-1 rounded bg-red-600 text-white text-[7px] font-extrabold leading-tight">LN</span>
+                            @elseif($cell['is_collective_leave'])
+                                <span class="px-1 rounded bg-orange-500 text-white text-[7px] font-extrabold leading-tight">CB</span>
+                            @endif
+                        </div>
+
+                        @if($cell['check_in_short'])
+                            <div class="w-full space-y-0.5 leading-none mt-1">
+                                <div class="text-[9px] font-bold {{ in_array($cell['state'], ['duty', 'leave', 'leave_pending'], true) ? '' : 'font-mono' }} {{ $inColor }} truncate">
+                                    {{ $cell['check_in_short'] }}
+                                </div>
+                                <div class="text-[8.5px] font-medium {{ in_array($cell['state'], ['duty', 'leave', 'leave_pending'], true) ? '' : 'font-mono' }} text-gray-500 truncate">
+                                    {{ $cell['check_out_short'] ?? '--:--' }}
+                                </div>
+                            </div>
+                        @elseif($cell['holiday_name'])
                             <span class="px-1.5 py-0.5 rounded text-[8px] font-extrabold leading-none mb-1 {{ $cell['is_national_holiday'] ? 'bg-red-600 text-white' : 'bg-orange-500 text-white' }}">
                                 {{ $cell['is_national_holiday'] ? 'LN' : 'CB' }}
                             </span>
-                        </button>
-                    @else
-                        <div class="min-h-[60px] p-1 rounded-xl border {{ $cellClasses }} {{ $todayRing }} flex flex-col items-center justify-between text-center">
-                            <span class="text-xs font-bold leading-none {{ $dayNumColor }}">
-                                {{ $cell['day'] }}
-                            </span>
+                        @else
                             <span class="text-[10px] text-gray-300 font-medium leading-none mb-1.5">-</span>
-                        </div>
-                    @endif
+                        @endif
+                    </button>
                 @endforeach
             </div>
 
@@ -226,11 +251,12 @@
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Tepat</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Toleransi</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>TL/PSW</span>
+                    <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-sky-600 text-white text-[8px] font-extrabold leading-tight">Cuti</span>Izin/Cuti</span>
                     <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-indigo-600 text-white text-[8px] font-extrabold leading-tight">ST</span>Surat Tugas</span>
                     <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-red-600 text-white text-[8px] font-extrabold leading-tight">LN</span>Libur Nasional</span>
                     <span class="inline-flex items-center gap-1"><span class="px-1 rounded bg-orange-500 text-white text-[8px] font-extrabold leading-tight">CB</span>Cuti Bersama</span>
                 </div>
-                <span class="text-[10px] text-[#0058A8] font-medium">Ketuk tanggal untuk detail</span>
+                <span class="text-[10px] text-[#0058A8] font-medium">Ketuk tanggal untuk detail &amp; pengajuan</span>
             </div>
 
             <!-- Holiday & Collective Leave Summary Strip for Selected Month -->
@@ -433,7 +459,7 @@
                             $inStatusLabel = 'Tepat Waktu';
                             if ($att->isDutyAssignment()) {
                                 $inStatusBadgeClass = 'bg-indigo-50 text-indigo-800 border-indigo-200';
-                                $inStatusLabel = 'Surat Tugas (ST)';
+                                $inStatusLabel = $att->isDutyCheckOut() ? 'Hadir (Pulang ST)' : 'Surat Tugas (ST)';
                             } elseif ($att->isTolerance()) {
                                 $inStatusBadgeClass = 'bg-amber-50 text-amber-800 border-amber-200';
                                 $inStatusLabel = 'Toleransi (+'.$att->late_minutes.'m)';
@@ -445,7 +471,10 @@
                             // Status Pulang Formatting
                             $outStatusBadgeClass = 'bg-slate-50 text-slate-600 border-slate-200';
                             $outStatusLabel = 'Belum Pulang';
-                            if ($att->isCheckedOut()) {
+                            if ($att->isDutyCheckOut()) {
+                                $outStatusBadgeClass = 'bg-indigo-50 text-indigo-800 border-indigo-200';
+                                $outStatusLabel = 'Pulang ST';
+                            } elseif ($att->isCheckedOut()) {
                                 if ($att->check_out_status === \App\Models\Attendance::CHECK_OUT_COMPENSATED) {
                                     $outStatusBadgeClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
                                     $outStatusLabel = 'Lunas Toleransi';
@@ -550,7 +579,7 @@
                                             </div>
                                         @endif
                                         <div class="text-[10px] text-gray-500 leading-tight">
-                                            <span class="font-bold block {{ $att->isCheckedOut() ? ($att->isPsw() ? 'text-rose-600' : 'text-emerald-600') : 'text-slate-400' }}">
+                                            <span class="font-bold block {{ $att->isDutyCheckOut() ? 'text-indigo-700' : ($att->isCheckedOut() ? ($att->isPsw() ? 'text-rose-600' : 'text-emerald-600') : 'text-slate-400') }}">
                                                 {{ $outStatusLabel }}
                                             </span>
                                             @if($att->check_out_distance_meters)
@@ -581,6 +610,338 @@
                     @endforeach
                 </div>
             @endif
+        </div>
+
+        <!-- Interactive Unified Date Modal (Detail Presensi, Keterangan Izin/Cuti, & Aksi Cepat) -->
+        <div
+            x-show="showDateModal"
+            x-cloak
+            class="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+            @keydown.escape.window="closeDateModal()"
+        >
+            <div
+                class="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto"
+                @click.away="closeDateModal()"
+            >
+                <!-- Header -->
+                <div class="flex items-start justify-between gap-2 border-b border-gray-100 pb-3">
+                    <div>
+                        <h4 class="font-bold text-gray-900 text-sm" x-text="selectedDay?.formatted_date"></h4>
+                        <span class="text-[11px] text-gray-500 font-medium" x-text="selectedDay?.day_label"></span>
+                    </div>
+                    <button
+                        type="button"
+                        @click="closeDateModal()"
+                        class="w-7 h-7 rounded-full bg-gray-100 text-gray-500 hover:bg-gray-200 flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                    </button>
+                </div>
+
+                <!-- Holiday Notice -->
+                <div
+                    x-show="selectedDay?.holiday_name"
+                    class="p-3 rounded-2xl border text-xs space-y-1"
+                    :class="selectedDay?.is_national_holiday ? 'bg-red-50 border-red-200 text-red-900' : 'bg-orange-50 border-orange-200 text-orange-900'"
+                >
+                    <div class="flex items-center gap-2">
+                        <span
+                            class="px-1.5 py-0.5 rounded text-[9px] font-extrabold text-white shrink-0"
+                            :class="selectedDay?.is_national_holiday ? 'bg-red-600' : 'bg-orange-500'"
+                            x-text="selectedDay?.is_national_holiday ? 'LN' : 'CB'"
+                        ></span>
+                        <span class="font-bold text-xs" x-text="selectedDay?.holiday_name"></span>
+                    </div>
+                    <p class="text-[11px] opacity-80" x-show="selectedDay?.holiday_notes" x-text="selectedDay?.holiday_notes"></p>
+                </div>
+
+                <!-- Leave / Permit (Izin / Cuti) Description Card -->
+                <div
+                    x-show="selectedDay?.leave"
+                    class="p-3.5 rounded-2xl border border-sky-200 bg-sky-50/75 space-y-2 text-xs"
+                >
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5">
+                            <span class="px-1.5 py-0.5 rounded bg-sky-600 text-white text-[9px] font-extrabold uppercase" x-text="selectedDay?.leave?.short_badge"></span>
+                            <span class="font-bold text-sky-950" x-text="selectedDay?.leave?.type_label"></span>
+                        </div>
+                        <span
+                            class="px-2 py-0.5 rounded-full text-[10px] font-bold border"
+                            :class="selectedDay?.leave?.is_approved
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : (selectedDay?.leave?.is_rejected
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200')"
+                            x-text="selectedDay?.leave?.status_label"
+                        ></span>
+                    </div>
+                    <div class="text-[11px] text-sky-900/80 font-medium">
+                        Periode: <span class="font-bold" x-text="selectedDay?.leave?.date_range_label"></span>
+                    </div>
+                    <p class="text-[11px] text-sky-950 bg-white/80 border border-sky-100 rounded-xl p-2 leading-relaxed" x-text="selectedDay?.leave?.reason"></p>
+                    <a
+                        :href="selectedDay?.leave?.detail_url"
+                        class="inline-flex items-center gap-1 text-[11px] font-bold text-[#0058A8] hover:underline"
+                    >
+                        <span>Lihat Detail Pengajuan Izin/Cuti</span>
+                        <span>&rarr;</span>
+                    </a>
+                </div>
+
+                <!-- Recorded Attendance Summary -->
+                <template x-if="selectedDay?.attendance && !showStForm">
+                    <div class="space-y-2.5">
+                        <!-- Surat Tugas Card -->
+                        <template x-if="selectedDay?.attendance?.status === 'DUTY_ASSIGNMENT'">
+                            <div class="p-3.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 space-y-2.5 text-xs">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span
+                                        class="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold uppercase"
+                                        x-text="selectedDay?.attendance?.is_duty_check_out ? 'Hadir • Pulang ST' : 'Surat Tugas (ST) • Hadir'"
+                                    ></span>
+                                    <span class="text-[10px] font-mono font-bold text-indigo-800" x-text="selectedDay?.attendance?.duty_letter_number || ''"></span>
+                                </div>
+                                <div
+                                    x-show="selectedDay?.attendance?.is_duty_check_out"
+                                    class="grid grid-cols-2 gap-2 text-center"
+                                >
+                                    <div class="bg-white/90 rounded-xl p-2 border border-indigo-100">
+                                        <span class="text-[10px] text-gray-500 block">Absen Masuk</span>
+                                        <span class="font-mono font-extrabold text-gray-900 text-xs" x-text="selectedDay?.attendance?.check_in_time_formatted || '-'"></span>
+                                    </div>
+                                    <div class="bg-white/90 rounded-xl p-2 border border-indigo-100">
+                                        <span class="text-[10px] text-gray-500 block">Status Pulang</span>
+                                        <span class="font-extrabold text-indigo-700 text-xs">Pulang ST</span>
+                                    </div>
+                                </div>
+                                <p class="text-[11px] text-indigo-950 leading-relaxed" x-text="selectedDay?.attendance?.notes || 'Melaksanakan tugas kedinasan.'"></p>
+                                <button
+                                    x-show="selectedDay?.attendance?.is_duty_check_out"
+                                    type="button"
+                                    @click="const item = selectedDay.attendance; closeDateModal(); openDetail(item);"
+                                    class="w-full py-2 px-3 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold rounded-xl transition cursor-pointer"
+                                >
+                                    Lihat Swafoto Masuk &amp; Detail
+                                </button>
+                                <template x-if="selectedDay?.attendance?.duty_letter_url">
+                                    <a
+                                        :href="selectedDay?.attendance?.duty_letter_url"
+                                        target="_blank"
+                                        class="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5"
+                                    >
+                                        <span>Lihat Bukti Surat Tugas</span>
+                                    </a>
+                                </template>
+                                <template x-if="!selectedDay?.attendance?.duty_letter_url">
+                                    <div class="space-y-2">
+                                        <div class="p-2 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 font-medium">
+                                            Bukti Surat Tugas belum diunggah &mdash; bisa disusulkan kapan saja.
+                                        </div>
+                                        <button
+                                            type="button"
+                                            @click="openStForm()"
+                                            class="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+                                        >
+                                            Susulkan Bukti ST
+                                        </button>
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+
+                        <!-- Leave Attendance Note (no check-in/out selfies) -->
+                        <template x-if="['LEAVE', 'PERMIT', 'SICK'].includes(selectedDay?.attendance?.status)">
+                            <div class="p-3 rounded-2xl border border-sky-200 bg-sky-50/50 text-[11px] text-sky-900">
+                                Status presensi tanggal ini tercatat resmi sebagai <strong x-text="selectedDay?.attendance?.status"></strong>.
+                            </div>
+                        </template>
+
+                        <!-- Normal Check-in / Check-out Attendance Card -->
+                        <template x-if="selectedDay?.attendance?.status !== 'DUTY_ASSIGNMENT' && !['LEAVE', 'PERMIT', 'SICK'].includes(selectedDay?.attendance?.status)">
+                            <div class="p-3 rounded-2xl border border-gray-200 bg-gray-50/70 space-y-2.5 text-xs">
+                                <div class="flex items-center justify-between">
+                                    <span class="font-bold text-gray-900">Ringkasan Presensi</span>
+                                    <span class="px-2 py-0.5 rounded-full bg-white border border-gray-200 text-[10px] font-bold text-gray-700" x-text="selectedDay?.attendance?.status"></span>
+                                </div>
+                                <div class="grid grid-cols-2 gap-2 text-center">
+                                    <div class="bg-white rounded-xl p-2 border border-gray-100">
+                                        <span class="text-[10px] text-gray-400 block">Jam Masuk</span>
+                                        <span class="font-mono font-extrabold text-gray-900 text-xs" x-text="selectedDay?.attendance?.check_in_time_formatted || '-'"></span>
+                                    </div>
+                                    <div class="bg-white rounded-xl p-2 border border-gray-100">
+                                        <span class="text-[10px] text-gray-400 block">Jam Pulang</span>
+                                        <span class="font-mono font-extrabold text-gray-900 text-xs" x-text="selectedDay?.attendance?.check_out_time_formatted || 'Belum Pulang'"></span>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    @click="const item = selectedDay.attendance; closeDateModal(); openDetail(item);"
+                                    class="w-full py-2 px-3 bg-white hover:bg-blue-50 text-[#0058A8] border border-blue-200 text-[11px] font-bold rounded-xl transition cursor-pointer"
+                                >
+                                    Lihat Swafoto &amp; Detail Lengkap
+                                </button>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+
+                <!-- Empty Day Message -->
+                <div
+                    x-show="!selectedDay?.attendance && !selectedDay?.leave && !selectedDay?.holiday_name && !showStForm"
+                    class="p-3 rounded-2xl bg-gray-50 border border-gray-200 text-xs text-gray-600 text-center"
+                >
+                    Belum ada catatan presensi atau izin pada tanggal ini.
+                </div>
+
+                <!-- Quick Action Choices on Selected Date -->
+                <div x-show="!showStForm" class="space-y-2 pt-1">
+                    <div class="text-[11px] font-bold text-gray-700 uppercase tracking-wider px-0.5">
+                        Pilihan Pengajuan Tanggal Ini
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <!-- 1: Koreksi Absen -->
+                        <a
+                            :href="'{{ route('mobile.corrections.create') }}?date=' + encodeURIComponent(selectedDay?.date || '')"
+                            class="flex items-center gap-2 p-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100/80 text-indigo-950 transition"
+                        >
+                            <span class="w-8 h-8 rounded-xl bg-white text-indigo-600 flex items-center justify-center shrink-0 shadow-2xs">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path></svg>
+                            </span>
+                            <div class="min-w-0">
+                                <span class="font-bold text-[11px] block leading-tight">Koreksi Absen</span>
+                                <span class="text-[9.5px] text-indigo-700 block truncate">Lupa masuk/pulang</span>
+                            </div>
+                        </a>
+
+                        <!-- 2: Dispensasi Kahar -->
+                        <a
+                            :href="'{{ route('mobile.late-exceptions.create') }}?date=' + encodeURIComponent(selectedDay?.date || '') + (selectedDay?.attendance?.id ? '&attendance_id=' + selectedDay.attendance.id : '')"
+                            class="flex items-center gap-2 p-2.5 rounded-2xl border border-amber-200 bg-amber-50/70 hover:bg-amber-100/80 text-amber-950 transition"
+                        >
+                            <span class="w-8 h-8 rounded-xl bg-white text-amber-600 flex items-center justify-center shrink-0 shadow-2xs">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+                            </span>
+                            <div class="min-w-0">
+                                <span class="font-bold text-[11px] block leading-tight">Dispensasi Kahar</span>
+                                <span class="text-[9.5px] text-amber-700 block truncate">Terlambat darurat</span>
+                            </div>
+                        </a>
+
+                        <!-- 3: Pengajuan ST -->
+                        <button
+                            type="button"
+                            @click="openStForm()"
+                            class="flex items-center gap-2 p-2.5 rounded-2xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-blue-950 transition text-left cursor-pointer"
+                        >
+                            <span class="w-8 h-8 rounded-xl bg-white text-[#0058A8] flex items-center justify-center shrink-0 shadow-2xs">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
+                            </span>
+                            <div class="min-w-0">
+                                <span class="font-bold text-[11px] block leading-tight">Pengajuan ST</span>
+                                <span class="text-[9.5px] text-[#0058A8] block truncate">Surat Tugas (Hadir)</span>
+                            </div>
+                        </button>
+
+                        <!-- 4: Ajukan Cuti / Izin -->
+                        <a
+                            :href="'{{ route('mobile.leaves.create') }}?date=' + encodeURIComponent(selectedDay?.date || '')"
+                            class="flex items-center gap-2 p-2.5 rounded-2xl border border-sky-200 bg-sky-50/70 hover:bg-sky-100/80 text-sky-950 transition"
+                        >
+                            <span class="w-8 h-8 rounded-xl bg-white text-sky-600 flex items-center justify-center shrink-0 shadow-2xs">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
+                            </span>
+                            <div class="min-w-0">
+                                <span class="font-bold text-[11px] block leading-tight">Izin / Cuti</span>
+                                <span class="text-[9.5px] text-sky-700 block truncate">Ajukan cuti/sakit</span>
+                            </div>
+                        </a>
+                    </div>
+                </div>
+
+                <!-- Inline Surat Tugas Submission Form for Selected Date -->
+                <form
+                    x-show="showStForm"
+                    action="{{ route('mobile.attendance.duty-assignment') }}"
+                    method="POST"
+                    enctype="multipart/form-data"
+                    class="space-y-3 border-t border-gray-100 pt-3"
+                >
+                    @csrf
+                    <input type="hidden" name="redirect_to" value="history">
+                    <div class="flex items-center justify-between">
+                        <h5 class="text-xs font-extrabold text-gray-900">Pengajuan Presensi Surat Tugas (ST)</h5>
+                        <button type="button" @click="showStForm = false" class="text-[11px] font-bold text-gray-500 hover:text-gray-800 cursor-pointer">&larr; Kembali</button>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[11px] font-bold text-gray-700 mb-1">Tanggal Mulai <span class="text-rose-500">*</span></label>
+                            <input type="date" name="start_date" :value="selectedDay?.date" required class="w-full text-xs rounded-xl border border-gray-200 bg-gray-50 p-2">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-gray-700 mb-1">Tanggal Selesai <span class="text-rose-500">*</span></label>
+                            <input type="date" name="end_date" :value="selectedDay?.date" required class="w-full text-xs rounded-xl border border-gray-200 bg-gray-50 p-2">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-700 mb-1">Nomor Surat Tugas (Opsional)</label>
+                        <input
+                            type="text"
+                            name="duty_letter_number"
+                            :value="selectedDay?.attendance?.duty_letter_number || ''"
+                            placeholder="Contoh: ST-123/WPB.08/2026"
+                            class="w-full text-xs rounded-xl border border-gray-200 bg-gray-50 p-2"
+                        >
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-700 mb-1">Uraian Tugas <span class="text-rose-500">*</span></label>
+                        <textarea
+                            name="notes"
+                            rows="2"
+                            required
+                            placeholder="Tuliskan kegiatan sesuai Surat Tugas..."
+                            class="w-full text-xs rounded-xl border border-gray-200 bg-gray-50 p-2"
+                            x-text="selectedDay?.attendance?.status === 'DUTY_ASSIGNMENT' ? (selectedDay?.attendance?.notes || '') : ''"
+                        ></textarea>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-gray-700 mb-1">Bukti Surat Tugas (PDF/JPG/PNG, Opsional)</label>
+                        <label
+                            @dragover.prevent="stDragOver = true"
+                            @dragleave.prevent="stDragOver = false"
+                            @drop.prevent="stDragOver = false; if ($event.dataTransfer.files.length) { $refs.stHistoryInput.files = $event.dataTransfer.files; stFileName = $event.dataTransfer.files[0].name; }"
+                            :class="stDragOver ? 'border-indigo-500 bg-indigo-50' : 'border-gray-300 bg-gray-50 hover:border-indigo-400'"
+                            class="flex flex-col items-center justify-center p-3 border-2 border-dashed rounded-2xl cursor-pointer text-center transition"
+                        >
+                            <span class="text-[11px] font-semibold text-gray-700" x-text="stFileName || 'Tarik &amp; lepas file atau klik Browse'"></span>
+                            <span class="text-[10px] text-gray-400 mt-0.5">Opsional &mdash; bisa disusulkan nanti (Maks. 5 MB)</span>
+                            <input
+                                x-ref="stHistoryInput"
+                                type="file"
+                                name="duty_letter"
+                                accept=".pdf,.jpg,.jpeg,.png"
+                                @change="if ($event.target.files.length) { stFileName = $event.target.files[0].name; }"
+                                class="hidden"
+                            >
+                        </label>
+                    </div>
+                    <button
+                        type="submit"
+                        class="w-full py-2.5 px-4 bg-[#0058A8] hover:bg-[#004787] text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+                    >
+                        Simpan Pengajuan ST
+                    </button>
+                </form>
+
+                <!-- Close Button -->
+                <button
+                    x-show="!showStForm"
+                    type="button"
+                    @click="closeDateModal()"
+                    class="w-full py-2.5 px-4 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                    Tutup
+                </button>
+            </div>
         </div>
 
         <!-- Detail Modal Dialog (Alpine.js) -->
@@ -647,9 +1008,11 @@
                             <img :src="selectedItem?.check_out_photo_url" alt="Swafoto Pulang" class="w-full h-36 object-cover rounded-xl border border-gray-200 shadow-xs">
                         </template>
                         <template x-if="!selectedItem?.check_out_photo_url">
-                            <div class="w-full h-36 bg-gray-100 rounded-xl flex items-center justify-center text-xs text-gray-400 border border-dashed border-gray-200">
-                                Belum Pulang
-                            </div>
+                            <div
+                                class="w-full h-36 rounded-xl flex items-center justify-center text-xs border border-dashed"
+                                :class="selectedItem?.is_duty_check_out ? 'bg-indigo-50 border-indigo-200 text-indigo-700 font-bold' : 'bg-gray-100 border-gray-200 text-gray-400'"
+                                x-text="selectedItem?.is_duty_check_out ? 'Pulang ST' : 'Belum Pulang'"
+                            ></div>
                         </template>
                         <span class="text-[10px] font-mono text-gray-600 font-bold block" x-text="selectedItem?.check_out_time_full || 'Belum Presensi'"></span>
                     </div>

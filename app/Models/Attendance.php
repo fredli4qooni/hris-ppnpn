@@ -257,6 +257,16 @@ class Attendance extends Model
     }
 
     /**
+     * Check if employee checked in at the office and left on Surat Tugas (Pulang ST).
+     */
+    public function isDutyCheckOut(): bool
+    {
+        return $this->isDutyAssignment()
+            && $this->check_in_at !== null
+            && $this->check_out_at === null;
+    }
+
+    /**
      * Check if checkout is marked as early leave (PSW).
      */
     public function isPsw(): bool
@@ -280,7 +290,7 @@ class Attendance extends Model
             self::STATUS_LEAVE => 'Cuti',
             self::STATUS_PERMIT => 'Izin',
             self::STATUS_SICK => 'Sakit',
-            self::STATUS_DUTY => 'Surat Tugas (ST)',
+            self::STATUS_DUTY => $this->isDutyCheckOut() ? 'Hadir (Pulang ST)' : 'Surat Tugas (ST)',
             default => (string) $this->status,
         };
     }

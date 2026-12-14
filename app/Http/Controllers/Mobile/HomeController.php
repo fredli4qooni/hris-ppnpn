@@ -110,7 +110,7 @@ class HomeController extends Controller
         }
 
         $officeBannerUrl = null;
-        foreach (['images/kantor-djpb.jpg', 'images/kantor-djpb.png', 'images/kantor-djpb.webp'] as $candidatePath) {
+        foreach (['images/banner-djpb-lampung.jpg', 'images/kantor-djpb.jpg', 'images/kantor-djpb.png', 'images/kantor-djpb.webp'] as $candidatePath) {
             if (file_exists(public_path($candidatePath))) {
                 $officeBannerUrl = asset($candidatePath);
                 break;

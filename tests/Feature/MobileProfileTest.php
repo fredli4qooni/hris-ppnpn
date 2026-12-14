@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Attendance;
 use App\Models\Employee;
 use App\Models\User;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -63,6 +64,7 @@ class MobileProfileTest extends TestCase
             ->get('/mobile/profile');
 
         $response->assertSuccessful();
+        $response->assertSee('images/banner-djpb-lampung.jpg');
 
         // FR-102 Assertions:
         $response->assertSee('Ahmad Subari');
@@ -119,6 +121,9 @@ class MobileProfileTest extends TestCase
     {
         Storage::fake('public');
 
+        /** @var FilesystemAdapter $publicDisk */
+        $publicDisk = Storage::disk('public');
+
         $firstFile = UploadedFile::fake()->image('avatar-first.jpg', 300, 300);
 
         $response = $this->actingAs($this->karyawanUser)
@@ -132,7 +137,7 @@ class MobileProfileTest extends TestCase
         $this->employee->refresh();
         $firstPath = $this->employee->photo_path;
         $this->assertNotNull($firstPath);
-        Storage::disk('public')->assertExists($firstPath);
+        $publicDisk->assertExists($firstPath);
 
         $profilePage = $this->actingAs($this->karyawanUser)->get(route('mobile.profile'));
         $profilePage->assertSuccessful();
@@ -157,8 +162,8 @@ class MobileProfileTest extends TestCase
         $secondPath = $this->employee->photo_path;
         $this->assertNotNull($secondPath);
         $this->assertNotSame($firstPath, $secondPath);
-        Storage::disk('public')->assertMissing($firstPath);
-        Storage::disk('public')->assertExists($secondPath);
+        $publicDisk->assertMissing($firstPath);
+        $publicDisk->assertExists($secondPath);
     }
 
     /**
@@ -187,6 +192,9 @@ class MobileProfileTest extends TestCase
     {
         Storage::fake('public');
 
+        /** @var FilesystemAdapter $publicDisk */
+        $publicDisk = Storage::disk('public');
+
         $file = UploadedFile::fake()->image('avatar.jpg', 200, 200);
         $this->actingAs($this->karyawanUser)
             ->post(route('mobile.profile.photo.update'), ['photo' => $file]);
@@ -194,7 +202,7 @@ class MobileProfileTest extends TestCase
         $this->employee->refresh();
         $storedPath = $this->employee->photo_path;
         $this->assertNotNull($storedPath);
-        Storage::disk('public')->assertExists($storedPath);
+        $publicDisk->assertExists($storedPath);
 
         $response = $this->actingAs($this->karyawanUser)
             ->delete(route('mobile.profile.photo.destroy'));
@@ -204,7 +212,7 @@ class MobileProfileTest extends TestCase
 
         $this->employee->refresh();
         $this->assertNull($this->employee->photo_path);
-        Storage::disk('public')->assertMissing($storedPath);
+        $publicDisk->assertMissing($storedPath);
 
         $profilePage = $this->actingAs($this->karyawanUser)->get(route('mobile.profile'));
         $profilePage->assertSuccessful();
@@ -232,9 +240,15 @@ class MobileProfileTest extends TestCase
 
         $response->assertSuccessful();
         $response->assertSee('AS');
-        $response->assertSee('Aktif Hari Ini');
+        $response->assertDontSee('Aktif Hari Ini');
+        $response->assertSee('Sisa Cuti:');
+        $response->assertSee($this->employee->leave_quota_balance.' Hari');
         $response->assertSee('Waktunya Presensi Pulang');
         $response->assertSee('Akses Cepat');
+        $response->assertSee('5 Layanan');
+        $response->assertSee('images/banner-djpb-lampung.jpg');
+        $response->assertDontSee('Koreksi Absen');
+        $response->assertDontSee('Dispensasi Kahar');
         $response->assertSee('Ringkasan Kehadiran');
         $response->assertSee('100%');
         $response->assertSee('Hari Hadir');
@@ -245,5 +259,29 @@ class MobileProfileTest extends TestCase
             ->get(route('mobile.home', ['summary_period' => 'last_month']));
         $lastMonthResponse->assertSuccessful();
         $lastMonthResponse->assertSee('0%');
+    }
+
+    /**
+     * Test mobile bottom navigation displays the 5-slot curved dock order:
+     * Beranda, Riwayat, center Presensi FAB, Cuti/Izin, Profil.
+     */
+    public function test_mobile_bottom_navigation_orders_slots_with_center_presensi_fab(): void
+    {
+        $response = $this->actingAs($this->karyawanUser)->get(route('mobile.home'));
+
+        $response->assertSuccessful();
+        $response->assertSeeInOrder([
+            'Navigasi Utama Pegawai',
+            route('mobile.home'),
+            'Beranda',
+            route('mobile.attendance.history'),
+            'Riwayat',
+            route('mobile.attendance'),
+            'Presensi',
+            route('mobile.leaves.index'),
+            'Cuti/Izin',
+            route('mobile.profile'),
+            'Profil',
+        ], false);
     }
 }

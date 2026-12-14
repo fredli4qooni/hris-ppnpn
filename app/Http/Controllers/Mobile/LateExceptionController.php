@@ -80,12 +80,22 @@ class LateExceptionController extends Controller
             ->get();
 
         $selectedAttendanceId = $request->query('attendance_id');
+        $requestedDate = (string) $request->query('date', '');
+        $selectedDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $requestedDate) ? $requestedDate : null;
+
+        if (! $selectedAttendanceId && $selectedDate !== null) {
+            $matchingLate = $recentLateAttendances->first(
+                fn (Attendance $att): bool => $att->date?->toDateString() === $selectedDate
+            );
+            $selectedAttendanceId = $matchingLate?->id;
+        }
 
         return view('mobile.late-exceptions.create', [
             'employee' => $employee,
             'maxDate' => $maxDate,
             'recentLateAttendances' => $recentLateAttendances,
             'selectedAttendanceId' => $selectedAttendanceId,
+            'selectedDate' => $selectedDate,
         ]);
     }
 

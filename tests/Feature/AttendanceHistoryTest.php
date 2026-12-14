@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Attendance;
 use App\Models\Employee;
+use App\Models\LeaveRequest;
 use App\Models\OfficeLocation;
 use App\Models\Position;
 use App\Models\User;
@@ -457,5 +458,132 @@ class AttendanceHistoryTest extends TestCase
         $homeResponse->assertOk();
         $homeResponse->assertSee('Libur Nasional');
         $homeResponse->assertSee('Kelahiran Yesus Kristus (Hari Raya Natal)');
+    }
+
+    /**
+     * Test calendar dates (including empty dates like day 1) are interactive with Koreksi Absen,
+     * Dispensasi Kahar, Pengajuan ST, and Izin/Cuti, and pre-fill the selected date.
+     */
+    public function test_calendar_empty_dates_offer_correction_kahar_st_and_leave_actions_with_prefilled_date(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-03 10:00:00', 'Asia/Jakarta'));
+
+        $response = $this->actingAs($this->karyawanUser)->get('/mobile/attendance/history?month=12&year=2026');
+
+        $response->assertOk();
+        $response->assertSee('Pilihan Pengajuan Tanggal Ini');
+        $response->assertSee('Koreksi Absen');
+        $response->assertSee('Dispensasi Kahar');
+        $response->assertSee('Pengajuan ST');
+        $response->assertSee('Izin / Cuti');
+        $response->assertSee('openDateModal(', false);
+        $response->assertSee('2026-12-01');
+        $response->assertDontSee('Rp ');
+
+        // Clicking Koreksi Absen / Dispensasi Kahar / Cuti-Izin pre-fills the selected date (?date=2026-12-01)
+        $this->actingAs($this->karyawanUser)
+            ->get(route('mobile.corrections.create', ['date' => '2026-12-01']))
+            ->assertOk()
+            ->assertSee('value="2026-12-01"', false);
+
+        $this->actingAs($this->karyawanUser)
+            ->get(route('mobile.late-exceptions.create', ['date' => '2026-12-01']))
+            ->assertOk()
+            ->assertSee('value="2026-12-01"', false);
+
+        $this->actingAs($this->karyawanUser)
+            ->get(route('mobile.leaves.create', ['date' => '2026-12-01']))
+            ->assertOk()
+            ->assertSee('value="2026-12-01"', false);
+    }
+
+    /**
+     * Test approved and pending LeaveRequest items render leave badges & descriptions directly on calendar dates.
+     */
+    public function test_calendar_displays_approved_and_pending_leave_badges_and_descriptions(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-10 10:00:00', 'Asia/Jakarta'));
+
+        $approvedLeave = LeaveRequest::create([
+            'employee_id' => $this->employee->id,
+            'leave_type' => LeaveRequest::TYPE_ANNUAL_LEAVE,
+            'start_date' => '2026-12-08',
+            'end_date' => '2026-12-08',
+            'total_days' => 1,
+            'reason' => 'Keperluan keluarga penting di luar kota',
+            'supervisor_id' => $this->employee->supervisor_id,
+            'supervisor_status' => LeaveRequest::SUPERVISOR_STATUS_VERIFIED,
+            'status' => LeaveRequest::STATUS_APPROVED,
+        ]);
+
+        Attendance::create([
+            'employee_id' => $this->employee->id,
+            'position_id' => $this->employee->position_id,
+            'office_location_id' => $this->office->id,
+            'date' => '2026-12-08',
+            'status' => Attendance::STATUS_LEAVE,
+            'notes' => 'Cuti Tahunan disetujui',
+            'deduction_percentage' => 0.00,
+        ]);
+
+        LeaveRequest::create([
+            'employee_id' => $this->employee->id,
+            'leave_type' => LeaveRequest::TYPE_SICK_LEAVE,
+            'start_date' => '2026-12-04',
+            'end_date' => '2026-12-04',
+            'total_days' => 1,
+            'reason' => 'Demam dan perlu istirahat sesuai anjuran dokter',
+            'supervisor_id' => $this->employee->supervisor_id,
+            'supervisor_status' => LeaveRequest::SUPERVISOR_STATUS_PENDING,
+            'status' => LeaveRequest::STATUS_PENDING_SUPERVISOR,
+        ]);
+
+        $response = $this->actingAs($this->karyawanUser)->get('/mobile/attendance/history?month=12&year=2026');
+        $response->assertOk();
+
+        $calendarDays = collect($response->viewData('calendarDays'));
+        $day8 = $calendarDays->firstWhere('day', 8);
+        $day4 = $calendarDays->firstWhere('day', 4);
+
+        $this->assertSame('leave', $day8['state']);
+        $this->assertSame('Cuti', $day8['check_in_short']);
+        $this->assertSame('Disetujui', $day8['check_out_short']);
+        $this->assertSame($approvedLeave->id, $day8['leave']['id']);
+        $this->assertSame('Cuti Tahunan', $day8['leave']['type_label']);
+        $this->assertSame('Keperluan keluarga penting di luar kota', $day8['leave']['reason']);
+
+        $this->assertSame('leave_pending', $day4['state']);
+        $this->assertSame('Sakit', $day4['check_in_short']);
+        $this->assertSame('Proses', $day4['check_out_short']);
+        $this->assertSame('Izin Sakit', $day4['leave']['type_label']);
+
+        $response->assertSee('Cuti Tahunan');
+        $response->assertSee('Keperluan keluarga penting di luar kota');
+        $response->assertSee('Izin Sakit');
+        $response->assertSee('Demam dan perlu istirahat sesuai anjuran dokter');
+    }
+
+    /**
+     * Test submitting Pengajuan ST directly from calendar date modal redirects back to history.
+     */
+    public function test_employee_can_submit_surat_tugas_from_history_calendar_without_proof(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-10 10:00:00', 'Asia/Jakarta'));
+
+        $response = $this->actingAs($this->karyawanUser)
+            ->post(route('mobile.attendance.duty-assignment'), [
+                'redirect_to' => 'history',
+                'start_date' => '2026-12-01',
+                'end_date' => '2026-12-01',
+                'notes' => 'Mengantar dokumen ke KPPN pada tanggal 1 Desember',
+            ]);
+
+        $response->assertRedirect(route('mobile.attendance.history', ['month' => 12, 'year' => 2026]))
+            ->assertSessionHas('success');
+
+        $this->assertDatabaseHas('attendances', [
+            'employee_id' => $this->employee->id,
+            'status' => Attendance::STATUS_DUTY,
+        ]);
     }
 }

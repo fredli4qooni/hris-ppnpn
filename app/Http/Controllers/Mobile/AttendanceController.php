@@ -990,9 +990,11 @@ class AttendanceController extends Controller
             )
             : null;
 
+        $startDateObj = Carbon::parse($validated['start_date'], 'Asia/Jakarta');
+
         $records = app(DutyAssignmentService::class)->recordDutyAssignment(
             $employee,
-            Carbon::parse($validated['start_date'], 'Asia/Jakarta'),
+            $startDateObj,
             Carbon::parse($validated['end_date'], 'Asia/Jakarta'),
             $path,
             $user,
@@ -1013,6 +1015,13 @@ class AttendanceController extends Controller
                     'duty_letter_url' => $path !== null ? '/storage/'.ltrim($path, '/') : null,
                 ],
             ]);
+        }
+
+        if ($request->input('redirect_to') === 'history') {
+            return redirect()->route('mobile.attendance.history', [
+                'month' => $startDateObj->month,
+                'year' => $startDateObj->year,
+            ])->with('success', $message);
         }
 
         return redirect()->route('mobile.attendance')->with('success', $message);

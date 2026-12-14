@@ -57,7 +57,7 @@ class DutyAssignmentService
         $cleanLetterNumber = filled($letterNumber) ? trim((string) $letterNumber) : null;
         $cleanNotes = filled($notes) ? trim((string) $notes) : null;
         if ($cleanNotes !== null) {
-            $stripped = trim((string) preg_replace('/^Surat Tugas(?:\s*\([^)]*\))?\s*-\s*/i', '', $cleanNotes));
+            $stripped = trim((string) preg_replace('/^(?:Surat Tugas|Pulang ST)(?:\s*\([^)]*\))?\s*-\s*/i', '', $cleanNotes));
             $cleanNotes = $stripped !== '' ? $stripped : null;
         }
 
@@ -114,16 +114,21 @@ class DutyAssignmentService
                 $resolvedLetterNumber = $cleanLetterNumber ?? $existing?->duty_letter_number;
                 $resolvedUploadedBy = $cleanPath !== null ? $actorId : $existing?->duty_letter_uploaded_by;
 
+                $isDutyCheckOut = $existing !== null
+                    && $existing->check_in_at !== null
+                    && $existing->check_out_at === null;
+                $notePrefix = $isDutyCheckOut ? 'Pulang ST' : 'Surat Tugas';
+
                 if ($cleanNotes === null && $existing?->status === Attendance::STATUS_DUTY && filled($existing->notes)) {
-                    $existingNoteStripped = trim((string) preg_replace('/^Surat Tugas(?:\s*\([^)]*\))?\s*-\s*/i', '', (string) $existing->notes));
-                    $noteDetail = $existingNoteStripped !== '' && ! str_starts_with($existingNoteStripped, 'Surat Tugas')
+                    $existingNoteStripped = trim((string) preg_replace('/^(?:Surat Tugas|Pulang ST)(?:\s*\([^)]*\))?\s*-\s*/i', '', (string) $existing->notes));
+                    $noteDetail = $existingNoteStripped !== '' && ! str_starts_with($existingNoteStripped, 'Surat Tugas') && ! str_starts_with($existingNoteStripped, 'Pulang ST')
                         ? $existingNoteStripped
                         : null;
                 } else {
                     $noteDetail = $cleanNotes;
                 }
 
-                $formattedNote = 'Surat Tugas';
+                $formattedNote = $notePrefix;
                 if ($resolvedLetterNumber !== null) {
                     $formattedNote .= " ({$resolvedLetterNumber})";
                 }

@@ -37,11 +37,20 @@ class ProfileController extends Controller
         $publicDisk = Storage::disk('public');
         $photoUrl = ($employee?->photo_path) ? $publicDisk->url($employee->photo_path) : null;
 
+        $officeBannerUrl = null;
+        foreach (['images/banner-djpb-lampung.jpg', 'images/kantor-djpb.jpg', 'images/kantor-djpb.png', 'images/kantor-djpb.webp'] as $candidatePath) {
+            if (file_exists(public_path($candidatePath))) {
+                $officeBannerUrl = asset($candidatePath);
+                break;
+            }
+        }
+
         return view('mobile.profile', [
             'user' => $user,
             'employee' => $employee,
             'daysRemaining' => $daysRemaining,
             'photoUrl' => $photoUrl,
+            'officeBannerUrl' => $officeBannerUrl,
         ]);
     }
 

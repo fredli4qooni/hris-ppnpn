@@ -440,12 +440,16 @@ class LeaveRequestService
                     : null;
 
                 if ($isDutyAttendance) {
+                    $isDutyCheckOut = $att->isDutyCheckOut();
                     $cellStatus = 'DUTY';
-                    $cellLabel = 'ST';
+                    $cellLabel = $isDutyCheckOut ? 'Pulang ST' : 'ST';
                     $cellColor = 'indigo';
                     $rawNotes = filled($att->notes)
-                        ? trim((string) preg_replace('/^Surat Tugas(?:\s*\([^)]*\))?\s*-?\s*/i', '', (string) $att->notes))
+                        ? trim((string) preg_replace('/^(?:Surat Tugas|Pulang ST)(?:\s*\([^)]*\))?\s*-?\s*/i', '', (string) $att->notes))
                         : '';
+                    $checkInWib = $isDutyCheckOut ? $att->check_in_at?->timezone('Asia/Jakarta') : null;
+                    $checkInShort = $checkInWib?->format('H:i');
+                    $checkOutShort = $isDutyCheckOut ? 'Pulang ST' : 'ST';
                     $attendanceDetail = [
                         'employee_id' => $emp->id,
                         'date' => $dateStr,
@@ -453,22 +457,23 @@ class LeaveRequestService
                         'employee_code' => $emp->employee_code,
                         'position' => $emp->position?->getMasterDisplayName() ?? 'PPNPN',
                         'formatted_date' => Carbon::parse($dateStr, 'Asia/Jakarta')->locale('id')->translatedFormat('l, d F Y'),
-                        'status_label' => 'Surat Tugas (ST)',
+                        'status_label' => $att->getStatusLabel(),
                         'attendance_state' => 'duty',
                         'is_duty_assignment' => true,
+                        'is_duty_check_out' => $isDutyCheckOut,
                         'has_duty_letter' => ! empty($att->duty_letter_path),
                         'duty_letter_number' => $att->duty_letter_number,
                         'duty_letter_url' => $resolvePhotoUrl($att->duty_letter_path),
-                        'check_in_short' => 'ST',
-                        'check_out_short' => 'ST',
-                        'check_in_full' => 'Surat Tugas',
-                        'check_out_full' => 'Dianggap Hadir (0% Potongan)',
-                        'check_in_photo_url' => null,
+                        'check_in_short' => $checkInShort ?? 'ST',
+                        'check_out_short' => $checkOutShort,
+                        'check_in_full' => $checkInWib ? $checkInWib->format('H:i:s').' WIB' : 'Surat Tugas',
+                        'check_out_full' => $isDutyCheckOut ? 'Pulang ST (Terhitung Hadir)' : 'Dianggap Hadir (0% Potongan)',
+                        'check_in_photo_url' => $isDutyCheckOut ? $resolvePhotoUrl($att->check_in_photo_path) : null,
                         'check_out_photo_url' => null,
                         'late_minutes' => 0,
                         'early_leave_minutes' => 0,
                         'tl_category' => Attendance::TL_NONE,
-                        'check_in_distance' => null,
+                        'check_in_distance' => ($isDutyCheckOut && $att->check_in_distance_meters !== null) ? round((float) $att->check_in_distance_meters) : null,
                         'check_out_distance' => null,
                         'notes' => $att->notes,
                         'raw_notes' => $rawNotes,

@@ -43,7 +43,7 @@
                         type="date" 
                         name="attendance_date" 
                         id="attendance_date" 
-                        value="{{ old('attendance_date', $maxDate) }}"
+                        value="{{ old('attendance_date', $selectedDate ?? $maxDate) }}"
                         min="{{ $minDate }}"
                         max="{{ $maxDate }}"
                         required

@@ -702,7 +702,12 @@ class AttendanceRecapExcelBuilder
                 }
 
                 if (($cell['code'] ?? '') === 'ST') {
-                    $sheet->setCellValue("{$col}{$rowCursor}", 'ST');
+                    if ($cell['check_in_hm'] !== null && $cell['check_out_hm'] === null) {
+                        $sheet->setCellValue("{$col}{$rowCursor}", $cell['check_in_hm']);
+                        $sheet->setCellValue("{$col}".($rowCursor + 1), 'Pulang ST');
+                    } else {
+                        $sheet->setCellValue("{$col}{$rowCursor}", $cell['check_in_hm'] ?? 'ST');
+                    }
                 } elseif ($cell['check_in_hm'] !== null) {
                     $sheet->setCellValue("{$col}{$rowCursor}", $cell['check_in_hm']);
                 }

@@ -70,6 +70,11 @@
             </div>
 
             <!-- Tanggal Mulai & Selesai -->
+            @php
+                $prefillLeaveDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) request('date'))
+                    ? (string) request('date')
+                    : date('Y-m-d');
+            @endphp
             <div class="grid grid-cols-2 gap-3">
                 <div>
                     <label for="start_date" class="block text-xs font-bold text-gray-700 mb-1.5">
@@ -79,7 +84,7 @@
                         type="date" 
                         id="start_date" 
                         name="start_date" 
-                        value="{{ old('start_date', date('Y-m-d')) }}" 
+                        value="{{ old('start_date', $prefillLeaveDate) }}" 
                         required 
                         class="w-full text-xs rounded-xl border-gray-200 focus:border-[#0058A8] focus:ring-1 focus:ring-[#0058A8] bg-gray-50/50 p-3"
                     >
@@ -95,7 +100,7 @@
                         type="date" 
                         id="end_date" 
                         name="end_date" 
-                        value="{{ old('end_date', date('Y-m-d')) }}" 
+                        value="{{ old('end_date', $prefillLeaveDate) }}" 
                         required 
                         class="w-full text-xs rounded-xl border-gray-200 focus:border-[#0058A8] focus:ring-1 focus:ring-[#0058A8] bg-gray-50/50 p-3"
                     >

@@ -1,16 +1,24 @@
 <x-layouts.mobile title="Profil Pegawai">
     <div class="space-y-4" x-data="profilePhotoCropper">
-        <!-- Profile Header Card (Solid DJPb Navy Top Banner) -->
-        <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 text-center relative overflow-hidden">
-            <div class="absolute top-0 left-0 right-0 h-16 bg-[#0B2A4A]"></div>
+        <!-- Profile Header Card (DJPb Banner Matching Home Screen) -->
+        <div class="bg-white rounded-3xl shadow-[0_4px_16px_rgba(11,42,74,0.06)] border border-slate-200/70 p-5 text-center relative overflow-hidden">
+            <div class="absolute top-0 left-0 right-0 h-24 bg-gradient-to-br from-[#004B94] via-[#0058A8] to-[#1876CA] border-b-2 border-[#F8B810]/80 overflow-hidden pointer-events-none select-none">
+                @if($officeBannerUrl)
+                    <img src="{{ $officeBannerUrl }}" alt="Gedung Kanwil DJPb Lampung" class="w-full h-full object-cover object-center opacity-90">
+                    <div
+                        class="absolute inset-0"
+                        style="background: linear-gradient(105deg, rgba(0, 62, 128, 0.25) 0%, rgba(0, 88, 168, 0.14) 55%, rgba(21, 123, 212, 0.06) 100%);"
+                    ></div>
+                @endif
+            </div>
 
-            <div class="relative pt-4">
+            <div class="relative pt-10">
                 <!-- Avatar / Photo -->
                 <div class="w-20 h-20 mx-auto rounded-full ring-4 ring-white shadow-md bg-white overflow-hidden flex items-center justify-center">
                     @if($photoUrl)
                         <img src="{{ $photoUrl }}" alt="{{ $employee->full_name }}" class="w-full h-full object-cover">
                     @else
-                        <div class="w-full h-full bg-[#0058A8] text-white flex items-center justify-center font-bold text-2xl">
+                        <div class="w-full h-full bg-gradient-to-br from-[#004E98] to-[#157BD4] text-white flex items-center justify-center font-bold text-2xl">
                             {{ strtoupper(substr($employee?->full_name ?? $user->name, 0, 1)) }}
                         </div>
                     @endif

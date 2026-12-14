@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Mobile;
 use App\Http\Controllers\Controller;
 use App\Models\Attendance;
 use App\Models\Employee;
+use App\Models\LeaveRequest;
 use App\Models\User;
 use App\Services\IndonesianHolidayCalendarService;
 use Carbon\Carbon;
@@ -90,6 +91,9 @@ class AttendanceHistoryController extends Controller
         /** @var Collection<int, Attendance> $attendances */
         $attendances = collect();
 
+        /** @var array<string, array<string, mixed>> $leavesByDate */
+        $leavesByDate = [];
+
         $summary = [
             'total_days' => 0,
             'on_time_count' => 0,
@@ -167,11 +171,15 @@ class AttendanceHistoryController extends Controller
 
                 $att->setAttribute(
                     'check_out_time_formatted',
-                    $att->check_out_at ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i').' WIB' : null
+                    $att->isDutyCheckOut()
+                        ? 'Pulang ST'
+                        : ($att->check_out_at ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i').' WIB' : null)
                 );
                 $att->setAttribute(
                     'check_out_time_full',
-                    $att->check_out_at ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i:s').' WIB' : null
+                    $att->isDutyCheckOut()
+                        ? 'Pulang ST (Terhitung Hadir)'
+                        : ($att->check_out_at ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i:s').' WIB' : null)
                 );
 
                 $att->setAttribute(
@@ -187,6 +195,7 @@ class AttendanceHistoryController extends Controller
                     $att->duty_letter_path ? '/storage/'.ltrim($att->duty_letter_path, '/') : null
                 );
                 $att->setAttribute('is_duty_assignment', $att->isDutyAssignment());
+                $att->setAttribute('is_duty_check_out', $att->isDutyCheckOut());
 
                 return $att;
             });
@@ -198,15 +207,98 @@ class AttendanceHistoryController extends Controller
         $calendarMeta = $this->holidayCalendarService->buildMonthCalendar($selectedYear, $selectedMonth, $holidayEntriesByDay);
         $calendarMetaDays = $calendarMeta['days'];
 
-        // Enrich attendance models with holiday metadata if employee worked on a holiday
-        $attendances->each(function (Attendance $att) use ($calendarMetaDays): void {
+        if ($employee) {
+            $monthStartStr = $currentPeriod->toDateString();
+            $monthEndStr = $currentPeriod->copy()->endOfMonth()->toDateString();
+
+            $leaveRequests = LeaveRequest::query()
+                ->where('employee_id', $employee->id)
+                ->where('status', '!=', LeaveRequest::STATUS_CANCELLED)
+                ->whereDate('start_date', '<=', $monthEndStr)
+                ->whereDate('end_date', '>=', $monthStartStr)
+                ->orderByRaw("CASE status WHEN 'APPROVED' THEN 1 WHEN 'PENDING_ATASAN' THEN 2 WHEN 'PENDING_SUPERVISOR' THEN 3 ELSE 4 END")
+                ->orderByDesc('id')
+                ->get();
+
+            foreach ($leaveRequests as $leave) {
+                if (! $leave->start_date || ! $leave->end_date) {
+                    continue;
+                }
+
+                $typeMeta = match ($leave->leave_type) {
+                    LeaveRequest::TYPE_SICK_LEAVE => ['label' => 'Izin Sakit', 'short' => 'Sakit'],
+                    LeaveRequest::TYPE_SPECIAL_LEAVE => ['label' => 'Izin Khusus', 'short' => 'Izin'],
+                    LeaveRequest::TYPE_DUTY_LEAVE => ['label' => 'Tugas Kedinasan', 'short' => 'Dinas'],
+                    LeaveRequest::TYPE_EARLY_DEPARTURE => ['label' => 'Pulang Lebih Awal', 'short' => 'Pulang Awal'],
+                    default => ['label' => 'Cuti Tahunan', 'short' => 'Cuti'],
+                };
+
+                $statusMeta = match ($leave->status) {
+                    LeaveRequest::STATUS_APPROVED => [
+                        'label' => 'Disetujui',
+                        'is_approved' => true,
+                        'is_pending' => false,
+                        'is_rejected' => false,
+                    ],
+                    LeaveRequest::STATUS_REJECTED => [
+                        'label' => 'Ditolak',
+                        'is_approved' => false,
+                        'is_pending' => false,
+                        'is_rejected' => true,
+                    ],
+                    default => [
+                        'label' => 'Menunggu Verifikasi',
+                        'is_approved' => false,
+                        'is_pending' => true,
+                        'is_rejected' => false,
+                    ],
+                };
+
+                $startRange = $leave->start_date->copy()->timezone('Asia/Jakarta')->startOfDay();
+                $endRange = $leave->end_date->copy()->timezone('Asia/Jakarta')->startOfDay();
+                $dateRangeLabel = $startRange->isSameDay($endRange)
+                    ? $startRange->locale('id')->translatedFormat('d M Y')
+                    : $startRange->locale('id')->translatedFormat('d M').' – '.$endRange->locale('id')->translatedFormat('d M Y');
+
+                $leavePayload = [
+                    'id' => $leave->id,
+                    'leave_type' => $leave->leave_type,
+                    'type_label' => $typeMeta['label'],
+                    'short_badge' => $typeMeta['short'],
+                    'status' => $leave->status,
+                    'status_label' => $statusMeta['label'],
+                    'is_approved' => $statusMeta['is_approved'],
+                    'is_pending' => $statusMeta['is_pending'],
+                    'is_rejected' => $statusMeta['is_rejected'],
+                    'reason' => $leave->reason,
+                    'date_range_label' => $dateRangeLabel,
+                    'detail_url' => route('mobile.leaves.show', $leave),
+                ];
+
+                $cursor = $startRange->copy()->max($currentPeriod->copy()->startOfDay());
+                $limit = $endRange->copy()->min($currentPeriod->copy()->endOfMonth()->startOfDay());
+
+                while ($cursor->lte($limit)) {
+                    $dKey = $cursor->toDateString();
+                    if (! isset($leavesByDate[$dKey])) {
+                        $leavesByDate[$dKey] = $leavePayload;
+                    }
+                    $cursor->addDay();
+                }
+            }
+        }
+
+        // Enrich attendance models with holiday and leave metadata
+        $attendances->each(function (Attendance $att) use ($calendarMetaDays, $leavesByDate): void {
             $dayNum = $att->date ? (int) $att->date->day : null;
             $dayMeta = $dayNum !== null ? ($calendarMetaDays[$dayNum] ?? null) : null;
+            $dateStr = $att->date ? $att->date->toDateString() : null;
 
             $att->setAttribute('is_national_holiday', (bool) ($dayMeta['is_national_holiday'] ?? false));
             $att->setAttribute('is_collective_leave', (bool) ($dayMeta['is_collective_leave'] ?? false));
             $att->setAttribute('holiday_name', $dayMeta['holiday_name'] ?? null);
             $att->setAttribute('holiday_notes', $dayMeta['holiday_notes'] ?? null);
+            $att->setAttribute('leave', $dateStr !== null ? ($leavesByDate[$dateStr] ?? null) : null);
         });
 
         $attendancesByDate = $attendances->keyBy(fn (Attendance $att): string => $att->date->toDateString());
@@ -220,17 +312,59 @@ class AttendanceHistoryController extends Controller
             $dayMeta = $calendarMetaDays[$day] ?? null;
             /** @var Attendance|null $att */
             $att = $attendancesByDate->get($dateKey);
+            $leaveForDate = $leavesByDate[$dateKey] ?? null;
 
             $state = 'empty';
+            $checkInShort = null;
+            $checkOutShort = null;
+
             if ($att) {
                 if ($att->isDutyAssignment()) {
                     $state = 'duty';
+                    $checkInShort = $att->isDutyCheckOut()
+                        ? $att->check_in_at->timezone('Asia/Jakarta')->format('H:i')
+                        : 'ST';
+                    $checkOutShort = $att->isDutyCheckOut() ? 'Pulang ST' : 'Hadir';
+                } elseif (in_array($att->status, [Attendance::STATUS_LEAVE, Attendance::STATUS_PERMIT, Attendance::STATUS_SICK], true)) {
+                    $state = 'leave';
+                    $checkInShort = $leaveForDate['short_badge'] ?? match ($att->status) {
+                        Attendance::STATUS_SICK => 'Sakit',
+                        Attendance::STATUS_PERMIT => 'Izin',
+                        default => 'Cuti',
+                    };
+                    $checkOutShort = 'Disetujui';
                 } elseif ($att->isLateTl() || $att->isPsw()) {
                     $state = 'late';
+                    $checkInShort = $att->check_in_at?->timezone('Asia/Jakarta')->format('H:i');
+                    $checkOutShort = $att->check_out_at
+                        ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i')
+                        : ($att->check_in_at ? '--:--' : null);
                 } elseif ($att->isTolerance()) {
                     $state = 'tolerance';
+                    $checkInShort = $att->check_in_at?->timezone('Asia/Jakarta')->format('H:i');
+                    $checkOutShort = $att->check_out_at
+                        ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i')
+                        : ($att->check_in_at ? '--:--' : null);
                 } else {
                     $state = 'on_time';
+                    $checkInShort = $att->check_in_at?->timezone('Asia/Jakarta')->format('H:i');
+                    $checkOutShort = $att->check_out_at
+                        ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i')
+                        : ($att->check_in_at ? '--:--' : null);
+                }
+            } elseif ($leaveForDate !== null) {
+                if ($leaveForDate['is_approved']) {
+                    $state = 'leave';
+                    $checkInShort = $leaveForDate['short_badge'];
+                    $checkOutShort = 'Disetujui';
+                } elseif ($leaveForDate['is_pending']) {
+                    $state = 'leave_pending';
+                    $checkInShort = $leaveForDate['short_badge'];
+                    $checkOutShort = 'Proses';
+                } elseif ($dayMeta && $dayMeta['is_national_holiday']) {
+                    $state = 'national_holiday';
+                } elseif ($dayMeta && $dayMeta['is_collective_leave']) {
+                    $state = 'collective_leave';
                 }
             } elseif ($dayMeta && $dayMeta['is_national_holiday']) {
                 $state = 'national_holiday';
@@ -256,14 +390,9 @@ class AttendanceHistoryController extends Controller
                 'holiday_notes' => $dayMeta['holiday_notes'] ?? null,
                 'day_label' => $dayMeta['day_label'] ?? 'Hari Kerja Normal',
                 'attendance' => $att,
-                'check_in_short' => $att?->isDutyAssignment()
-                    ? 'ST'
-                    : ($att?->check_in_at ? $att->check_in_at->timezone('Asia/Jakarta')->format('H:i') : null),
-                'check_out_short' => $att?->isDutyAssignment()
-                    ? 'Hadir'
-                    : ($att?->check_out_at
-                        ? $att->check_out_at->timezone('Asia/Jakarta')->format('H:i')
-                        : ($att?->check_in_at ? '--:--' : null)),
+                'leave' => $leaveForDate,
+                'check_in_short' => $checkInShort,
+                'check_out_short' => $checkOutShort,
                 'state' => $state,
             ];
         }

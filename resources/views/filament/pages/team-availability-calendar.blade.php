@@ -505,14 +505,20 @@
                                         @elseif($dState['status'] === 'DUTY')
                                             @php
                                                 $hasDutyProof = ! empty($dState['attendance']['duty_letter_url']);
+                                                $isDutyCheckOutCell = ! empty($dState['attendance']['is_duty_check_out']);
                                             @endphp
                                             <button
                                                 type="button"
-                                                class="tac-badge-duty {{ $hasDutyProof ? '' : 'is-no-proof' }}"
-                                                title="{{ $hasDutyProof ? 'Surat Tugas (ST) — Klik untuk melihat bukti surat tugas' : 'Surat Tugas (ST) — Bukti belum diunggah (klik untuk susulkan bukti)' }}"
+                                                class="tac-badge-duty {{ $hasDutyProof ? '' : 'is-no-proof' }} {{ $isDutyCheckOutCell ? 'flex-col w-full leading-tight py-1' : '' }}"
+                                                title="{{ $isDutyCheckOutCell ? 'Masuk '.($dState['attendance']['check_in_short'] ?? '').' • Pulang ST (Terhitung Hadir)'.($hasDutyProof ? '' : ' — Bukti belum diunggah') : ($hasDutyProof ? 'Surat Tugas (ST) — Klik untuk melihat bukti surat tugas' : 'Surat Tugas (ST) — Bukti belum diunggah (klik untuk susulkan bukti)') }}"
                                                 @click="openAttendance({{ json_encode($dState['attendance']) }})"
                                             >
-                                                ST{{ $hasDutyProof ? '' : '*' }}
+                                                @if($isDutyCheckOutCell)
+                                                    <span class="text-[9px] font-mono">{{ $dState['attendance']['check_in_short'] }}</span>
+                                                    <span class="text-[8px]">Pulang ST{{ $hasDutyProof ? '' : '*' }}</span>
+                                                @else
+                                                    ST{{ $hasDutyProof ? '' : '*' }}
+                                                @endif
                                             </button>
                                         @elseif($dState['status'] === 'LEAVE_APPROVED')
                                             <span class="tac-badge-leave" title="Cuti/Izin Disetujui: {{ $dState['label'] }}">
@@ -690,9 +696,11 @@
                             <img :src="attendanceModal?.check_out_photo_url" alt="Swafoto Pulang" class="w-full h-36 object-cover rounded-xl border border-slate-200">
                         </template>
                         <template x-if="!attendanceModal?.check_out_photo_url">
-                            <div class="w-full h-36 bg-slate-100 rounded-xl flex items-center justify-center text-xs text-slate-400 border border-dashed border-slate-200">
-                                Belum Pulang
-                            </div>
+                            <div
+                                class="w-full h-36 bg-slate-100 rounded-xl flex items-center justify-center text-xs border border-dashed border-slate-200"
+                                :class="attendanceModal?.is_duty_check_out ? 'text-indigo-700 font-bold bg-indigo-50/60 border-indigo-200' : 'text-slate-400'"
+                                x-text="attendanceModal?.is_duty_check_out ? 'Pulang ST' : 'Belum Pulang'"
+                            ></div>
                         </template>
                         <span class="text-xs font-mono font-bold text-slate-700 block" x-text="attendanceModal?.check_out_full"></span>
                     </div>

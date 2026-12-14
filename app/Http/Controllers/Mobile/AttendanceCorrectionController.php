@@ -49,7 +49,7 @@ class AttendanceCorrectionController extends Controller
     /**
      * Show the form for creating a new attendance correction request.
      */
-    public function create(): View|RedirectResponse
+    public function create(Request $request): View|RedirectResponse
     {
         /** @var User $user */
         $user = Auth::user();
@@ -65,10 +65,14 @@ class AttendanceCorrectionController extends Controller
         $minDate = $todayWib->copy()->subDays(5)->toDateString();
         $maxDate = $todayWib->toDateString();
 
+        $requestedDate = (string) $request->query('date', '');
+        $selectedDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $requestedDate) ? $requestedDate : null;
+
         return view('mobile.corrections.create', [
             'employee' => $employee,
             'minDate' => $minDate,
             'maxDate' => $maxDate,
+            'selectedDate' => $selectedDate,
         ]);
     }
 
